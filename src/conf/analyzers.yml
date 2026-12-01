@@ -77,6 +77,16 @@ GetTyp:
   status: ok
   version: <output>
 
+Magika:
+  author: 
+  description: Fast and accurate AI powered file content types detection.
+  formats:
+    - All
+  install:
+    - pip: magika
+  source: https://github.com/google/magika
+  status: ok
+
 Nauz:
   author: Hors (horsicq)
   description: TODO

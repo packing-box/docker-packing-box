@@ -18,12 +18,12 @@ add_common_api_import:
 add_data_section:
   description: Add a data section with a random name
   result:
-    PE: add_section(randstr(), data=randbytes(PE['optional_header']['file_alignment']), section_type=PE['SECTION_TYPES']['DATA'])
+    PE: add_section(randstr(), data=randbytes(binary['optional_header']['file_alignment'], unique=False), section_type=binary['SECTION_TYPES']['DATA'])
 
 add_low_entropy_text_section:
   description: Add a .text section with low entropy
   result:
-    PE: add_section(".text", section_type=PE['SECTION_TYPES']['TEXT'], data=b"\x00"*(1<<16))
+    PE: add_section(".text", section_type=binary['SECTION_TYPES']['TEXT'], data=b"\x00"*(1<<16))
 
 add_random_text_section:
   description: Add a section with a random name filled in with random 10 bytes

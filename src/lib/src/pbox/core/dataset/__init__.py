@@ -186,7 +186,7 @@ class Dataset(Entity):
             with Pool(processes=n_jobs or config['number_jobs']) as pool, progress_bar(target=self.basename) as p:
                 task = p.add_task("", total=len(self))
                 for basename, features, exe_features in pool.imap_unordered(self._compute_features_worker,
-                                                                              [e for e in self]):
+                                                                            [e for e in self]):
                     if features is None:
                         self.logger.warning(f"Failed to process {basename}")
                         continue
@@ -522,9 +522,30 @@ class Dataset(Entity):
     @backup    
     def fix(self, labels=None, detect=False, **kw):
         """ Make dataset's structure and files match. """
-        labels = Dataset.labels_from_file(labels)
-        self.logger.debug("dropping duplicates...")
+        l, labels = self.logger, Dataset.labels_from_file(labels)
+        l.debug("dropping duplicates...")
         self._data = self._data.drop_duplicates()
+        # case of FilelessDataset ; make features.json match the feature columns of data.csv (it may be empty or
+        #  incomplete, e.g. if saved by a former version of Dataset.convert)
+        if not self._files:
+            old = getattr(self, "_features", {})
+            fnames = [c for c in self._data.columns if c not in ["hash"] + EXE_METADATA + ["label", "Index"]]
+            Features()  # lazily populate Features.registry at first instantiation
+            registry, unknown = Features.descriptions, []
+            self._features = {}
+            for n in sorted(fnames):
+                if (d := old.get(n) or registry.get(n)) is None:
+                    unknown.append(n)
+                self._features[n] = d or n
+            if len(added := [n for n in fnames if n not in old]) > 0:
+                l.info(f"Reconstructed {len(added)} feature(s) from data.csv")
+            if len(removed := [n for n in old if n not in self._features]) > 0:
+                l.info(f"Removed {len(removed)} feature(s) not in data.csv:\n- " + "\n- ".join(sorted(removed)))
+            if len(unknown) > 0:
+                l.warning(f"{len(unknown)} feature(s) not in the registry, hence without description:\n- " + \
+                          "\n- ".join(unknown))
+            if len(added) + len(removed) > 0:
+                self.__change = True
         if self._files:
             for exe in self.files.listdir(is_exe):
                 if (h := exe.basename) not in self._data.hash.values:
@@ -543,28 +564,32 @@ class Dataset(Entity):
                         self[exe] = (list(Detector.detect(exe))[0][1], True)
         # get the score ; score<1 needs to be fixed.
         self.__scores = s = Scores(self, **kw)
-        #Define the deletion threshold (max total of 10%)
-        #For file and fileLess have different number
-        #50% of max_nd is for similarity as it is most important, 20% port, 30% balance
-        #Uniqueness doesn't have one since really important, delete all duplicate
-        #Consitency high score generally, rare occasion , don't have a threshold
-        max_nd = int(len(self) * .1)# pick weights depending on whether files are present
-        w = (.4, .1, .15, .20, .05, .1) if self._files else (.0, .0, .2, .3, .3, .2)
+        # share the deletion budget (at most 10% of the samples) between the metrics that are fixed by deleting the
+        #  worst samples, proportionally to the potential gain on the overall score, that is, the metric's weight in the
+        #  overall score (see scoring.Scores.weights) times its margin of improvement (1 - score) ; hence, metrics that
+        #  are not applicable (e.g. requiring files) or already perfect get no budget
+        #  NB: uniqueness and consistency are not budgeted as all their faulty samples are always deleted
+        budgeted = ["similarity", "portability", "label_balance", "file_balance", "outliers", "completeness"]
+        max_nd, scores, weights = int(len(self) * .1), s.scores, s.weights
+        # NB: similarity and portability can only be fixed when files are available (see below)
+        gains = {m: weights[m] * (1. - scores[m]) for m in budgeted if m in scores and \
+                 (self._files or m not in ["similarity", "portability"])}
+        total = sum(gains.values())
         similarity_nd, portability_nd, lbalance_nd, fbalance_nd, outliers_nd, completeness_nd = \
-            [int(max_nd * v) for v in w]
+            [int(max_nd * gains.get(m, 0.) / total) if total > 0. else 0 for m in budgeted]
         del_count = 0
-        self.logger.debug(f"Fix will delete a maximum of {max_nd} samples")
+        l.debug(f"Fix will delete a maximum of {max_nd} samples")
         # fix specifics metrics that need files
         if self._files:
-            #Fix portability, remove <portability_nd> smallest score
-            if portability_nd > 0 and s.scores.get('portability') < 1 :
+            # fix portability, remove <portability_nd> smallest score
+            if portability_nd > 0 and s.scores.get('portability') < 1:
                 for exe in sorted(self, key=lambda exe: exe.parsed.portability or 0)[:portability_nd]:
                     del self[exe.hash]
                     del_count += 1
             else:
-                self.logger.warning(f"Portability cannot be fixed")
-            #Fix similarity,  remove <similarity_nd> similar file if exist
-            if similarity_nd > 0 and s.scores.get('similarity') < 1 :
+                l.warning(f"Portability cannot be fixed")
+            # fix similarity,  remove <similarity_nd> similar file if exist
+            if similarity_nd > 0 and s.scores.get('similarity') < 1:
                 similar_pairs = []
 
                 exes = list(self)
@@ -576,21 +601,26 @@ class Dataset(Entity):
                             sim_score = compare_files(exe1.realpath, exe2.realpath, config['fuzzy_hash_algorithm'])
 
                         if sim_score >=  similarity_threshold :
-                            self.logger.info(f"Pairs {sim_score, exe1, exe2}")
+                            l.info(f"Pairs {sim_score, exe1, exe2}")
                             similar_pairs.append((sim_score, exe1, exe2))
                 for _, _, exe2 in sorted(similar_pairs, reverse=True)[:similarity_nd]:
                     del self[exe2.hash]
                     del_count += 1
             else:
-                self.logger.warning(f"Similarity cannot be fixed")
-        # fix outliers ; see: https://github.com/packing-box/experiments-quality-datasets/blob/main/Final/dbscan_pca.py
-        if outliers_nd > 0 and s.scores.get('outliers') < 1 :
-            raise NotImplementedError("fix outliers still needs to be implemented based on "
-                                      "https://github.com/packing-box/experiments-quality-datasets/blob/main/Final/dbscan_pca.py")
+                l.warning(f"Similarity cannot be fixed")
+        # fix Outliers
+        if outliers_nd > 0 and s.scores.get('outliers') < 1:
+            n = 0
+            for h in s.outlier_samples:
+                if n >= outliers_nd:
+                    break
+                if h in self._data['hash'].values:  # may already have been deleted while fixing another metric
+                    del self[h]
+                    del_count, n = del_count + 1, n + 1
         else:
-            self.logger.warning(f"Outliers cannot be fixed")
+            l.warning(f"Outliers cannot be fixed")
         # fix Completeness
-        if completeness_nd > 0 and s.scores.get('completeness') < 1 :
+        if completeness_nd > 0 and s.scores.get('completeness') < 1:
             ratio_by_hash = dict(zip(self._data['hash'], self._data.isnull().mean(axis=1) ))
             bad_exes = [exe for exe in self if ratio_by_hash.get(exe.hash, 0) > 0]
             bad_exes.sort(key=lambda e: ratio_by_hash[e.hash], reverse=True)
@@ -599,9 +629,9 @@ class Dataset(Entity):
                 del self[exe.hash]
                 del_count += 1
         else:
-            self.logger.warning("Completeness cannot be fixed")
+            l.warning("Completeness cannot be fixed")
         # fix Consistency
-        if s.scores.get('consistency') < 1 :
+        if s.scores.get('consistency') < 1:
             deletions = set()
             # 1) missing files referenced in data.csv
             deletions |= {h for h in self._data['hash'] if not self.files.joinpath(h).is_file()}
@@ -613,26 +643,26 @@ class Dataset(Entity):
                 del self[h]
                 del_count += 1
         else:
-            self.logger.warning(f"Consistency cannot be fixed")
+            l.warning(f"Consistency cannot be fixed")
         # fix Label Balance,  remove <similarity_nd> similar file if exist
-        if lbalance_nd > 0 and s.scores.get('label_balance') < 1 :
+        if lbalance_nd > 0 and s.scores.get('label_balance') < 1:
             packed = [exe for exe in self if exe.label != NOT_LABELLED and exe.label != NOT_PACKED]
             not_packed = [exe for exe in self if exe.label == NOT_PACKED]
             if (total := len(packed) + len(not_packed)) > 0:
                 packed_ratio = len(packed) / total
                 margin = config.get("file_balance_margin") or .1
                 if abs(packed_ratio - .5) > margin :
-                    self.logger.info("Fixing label balance...")
+                    l.info("Fixing label balance...")
                     majority = packed if len(packed) > len(not_packed) else not_packed
                     for exe in majority[:lbalance_nd]:
                         del self[exe.hash]
                         del_count += 1
         else:
-            self.logger.warning(f"Label Balance cannot be fixed")
+            l.warning(f"Label Balance cannot be fixed")
         # fix File Balance, remove <similarity_nd> similar file if exist
-        if fbalance_nd > 0 and s.scores.get('file_balance') < 1 :
+        if fbalance_nd > 0 and s.scores.get('file_balance') < 1:
             from .scoring import _FILE_BALANCE_FIELDS
-            self.logger.debug("Improving File Balance...")
+            l.debug("Improving File Balance...")
             candidates = []
             for field in _FILE_BALANCE_FIELDS:
                 try:
@@ -642,17 +672,17 @@ class Dataset(Entity):
                         continue
                     dominant = counts.idxmax()
                     field_candidates = [exe for exe in self if getattr(exe, field) == dominant]
-                    self.logger.info(f"{field}: removing {len(field_candidates)} with {dominant}")
+                    l.info(f"{field}: removing {len(field_candidates)} with {dominant}")
                     candidates.extend(field_candidates)
                 except Exception as e:
-                    warn_once(self.logger, f"Skipping {field}: {e}")
+                    warn_once(l, f"Skipping {field}: {e}")
 
             for exe in candidates[:fbalance_nd]:
                 del self[exe.hash]
                 del_count += 1
         else:
-            self.logger.info(f"File Balance cannot be fixed")
-        self.logger.info(f"Fix removed {del_count} samples.")
+            l.info(f"File Balance cannot be fixed")
+        l.info(f"Fix removed {del_count} samples.")
         self._save()
     
     def get(self, query=None, **kw):
@@ -987,6 +1017,13 @@ class Dataset(Entity):
                 c._data.append(f"**Alterations**:  {', '.join(self._alterations.keys())}")
             c._data.append(f"**With files**:   {['no','yes'][self._files]}")
             r = [Section("Dataset characteristics"), c]
+            # case of FilelessDataset ; list the features that were computed
+            if not self._files:
+                from tinyscript import string
+                c._data.append(f"**#Features**:    {len(f := getattr(self, '_features', {}))}")
+                if len(f) > 0:
+                    r.extend([Section("Features"), Table([[n, f[n]] for n in string.sorted_natural(f.keys())],
+                                                         column_headers=["Name", "Description"])])
             r.extend(self.overview)
             render(*r)
         else:

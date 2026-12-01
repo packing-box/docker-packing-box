@@ -79,9 +79,14 @@ class Binary(AbstractParsedExecutable):
         #FIXME: fails with NSPack and LIEF 0.13.0 => fixed with 0.14.0 ?
         builder.build()
         builder.write(p)
+        try:  # LIEF <= 0.16
+            built = builder.get_build()
+        except AttributeError:  # LIEF >= 0.17: the built bytes are moved out by write(), hence read from the file
+            with open(p, 'rb') as f:
+                built = list(f.read())
         with open(p, 'ab') as f:
             f.write(bytes(self.overlay))
-        return builder.get_build()
+        return built
     
     def disassemble(self, offset=None, n=32, mnemonic=False):
         from capstone import Cs, CS_MODE_LITTLE_ENDIAN as CS_MODE_LE

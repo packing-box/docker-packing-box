@@ -55,8 +55,10 @@ class Executable(Path):
             from exeplot import __all__ as _viz_funcs
             self._outer = outer
             for f in _viz_funcs:
-                exec(_METHOD.format(name=f))
-                setattr(Executable.Plot, f, locals()[f])
+                # NB: exec() cannot populate locals() since Python 3.13 (PEP 667), hence the explicit namespace
+                ns = {}
+                exec(_METHOD.format(name=f), globals(), ns)
+                setattr(Executable.Plot, f, ns[f])
         
         def _filename(self, prefix="", suffix="", no_ext=True, **kwargs):
             fn = (prefix or "") + Path(self._outer.realpath).basename + (suffix or "")
@@ -479,9 +481,13 @@ class Executable(Path):
     
     @cached_property
     def features(self):
-        try:
-            return self._dataset._features
-        except AttributeError:
+        # only a fileless dataset holds the definitive set of features ; a dataset with files may hold an empty or
+        #  partial set while its features are being computed (see Dataset._compute_all_features), in which case the
+        #  features shall be taken from the registry
+        ds = getattr(self, "_dataset", None)
+        if ds is not None and not getattr(ds, "_files", True) and hasattr(ds, "_features"):
+            return ds._features
+        else:
             if self.format is not None:
                 Features()  # lazily populate Features.registry at first instantiation
                 return {n: f.description for n, f in Features.registry[self.format].items() if f.keep}

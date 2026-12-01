@@ -103,6 +103,9 @@ class Features(dict, metaclass=MetaBase):
             while len(todo) > 0:
                 feature = todo.popleft()
                 n = feature.name
+                # NB: Feature.parser selects the parser of the format of the executable (e.g. 'pe_parser') from
+                #      '_exe' ; without it, it falls back to 'default_parser'
+                feature._exe = exe
                 p = exe.parse(feature.parser, reset=False)
                 # set 'binary' as the generic reference for the parsed binary but also for specific formats ('pe', ...)
                 d = {'binary': p, exe.group.lower(): p}
