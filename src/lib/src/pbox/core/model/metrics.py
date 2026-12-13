@@ -159,6 +159,12 @@ def classification_metrics(X, y_pred, y_true=None, y_proba=None, labels=None, sa
     """ Compute some classification metrics based on the true and predicted values. """
     binary = len(set([k for k in y_pred if k != NOT_LABELLED])) <= 2 and \
              len(set([k for k in y_true if k != NOT_LABELLED])) <= 2
+    # samples predicted as unknown (-1, e.g. by an LLM) are left out like not labelled ones ; tell how many
+    if y_true is not None:
+        n = sum(t not in [-1, NOT_LABELLED] for t in y_true)
+        if n > 0 and (u := sum(p == -1 and t not in [-1, NOT_LABELLED] for p, t in zip(y_pred, y_true))) > 0:
+            kw.get('logger', null_logger).warning(f"{u} of the {n} labelled samples predicted as unknown were left out "
+                                                  f"of the metrics (coverage: {1 - u / n:.1%})")
     # get the true and predicted values without the not-labelled ones and as integers
     yt, yp, ypr, d = _map_values_to_integers(y_true, y_pred, y_proba, **kw)
     mcc = skm.matthews_corrcoef(yt, yp)

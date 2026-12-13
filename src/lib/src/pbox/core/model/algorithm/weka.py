@@ -77,11 +77,17 @@ class WekaClassifier(Classifier):
     
     @functools.lru_cache
     def _predict(self, arff):
-        from sklearn.utils.validation import check_is_fitted
-        check_is_fitted(self, "labels")
+        # sklearn's check_is_fitted(...) cannot be used here as it requires __sklearn_tags__ (i.e. a BaseEstimator)
+        if not hasattr(self, "labels"):
+            from sklearn.exceptions import NotFittedError
+            raise NotFittedError(f"This {self.__class__.__name__} instance is not fitted yet")
         pred, proba = [], []
         for result in super(WekaClassifier, self).predict(arff):
-            idx = self.labels.index(result.predicted)
+            # labels are quoted in the ARFF file (see _fmt_nom), hence Weka returns them quoted
+            p = result.predicted
+            if len(p) >= 2 and p[0] == p[-1] == "'":
+                p = p[1:-1].replace("\\'", "'").replace("\\\\", "\\")
+            idx = self.labels.index(p)
             pred.append(idx)
             pb = [0] * len(self.labels)
             pb[idx] = result.probability

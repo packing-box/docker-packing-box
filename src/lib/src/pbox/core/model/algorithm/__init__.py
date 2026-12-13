@@ -74,6 +74,10 @@ def __init_metaalgo():
                     for k, v in data['parameters'].items():
                         p['cv' if isinstance(v, list) and data['labelling'] != "none" else 'static'][k] = v
                     data['parameters'] = p
+                # ensure both keys exist (e.g. when only 'cv' is given), as both are accessed when training
+                for k in ["cv", "static"]:
+                    if data['parameters'].get(k) is None:
+                        data['parameters'][k] = {}
                 # put the related algorithm in module's globals()
                 d = dict(cls.__dict__)
                 for a in ["get", "iteritems", "mro", "registry"]:

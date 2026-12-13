@@ -56,7 +56,8 @@ class BaseModel(Entity):
         return [f(v) for v, f in zip(values, headers.values())], list(headers.keys())
     
     def _prepare(self, dataset=None, preprocessor=None, multiclass=False, labels=None, data_only=False,
-             unlabelled=False, mi_select=False, mi_kbest=None, true_class=None, surrogate=None, **kw):
+             unlabelled=False, mi_select=False, mi_kbest=None, true_class=None, surrogate=None, param=None, grid=None,
+             **kw):
         """ Prepare the Model instance based on the given Dataset/FilelessDataset/CSV/other instance.
         NB: after preparation,
              (1) input data is prepared (NOT preprocessed yet as this is part of the pipeline), according to 4 use cases
@@ -225,15 +226,25 @@ class BaseModel(Entity):
         cls = self.algorithm
         params = cls.parameters.get('static', cls.parameters if cls.labelling == "none" else {})
         # need to initiate the classifier at this point, just before checking for the '_feature_names' attribute, as
-        #  some classifiers have dynamic feature names (e.g. BintropyClassifier)
-        classifier = cls.base(**params)
+        #  some classifiers have dynamic feature names (e.g. BintropyClassifier) ; user-defined parameters shall then be
+        #  applied too (e.g. blocksize for BintropyClassifier), as they may change the feature names
+        # when using a trained model, its own classifier holds the parameters it was trained with (e.g. the blocksize
+        #  selected by the grid search), hence the features it requires
+        trained = data_only and len(getattr(self.pipeline, "steps", None) or []) > 0
+        classifier = self.classifier if trained else cls.base(**{**params, **(param or {})})
         # if the associated algorithm imposes feature names, filter out unneeded features
         if has_fnames := hasattr(classifier, "_feature_names"):
-            if len(missing := [f for f in classifier._feature_names if f not in self._data.columns]) > 0:
+            fnames = list(classifier._feature_names)
+            # when the grid search covers parameters that define the features (e.g. blocksize), keep the features of
+            #  all the candidates ; the selected classifier is then restricted to its own features in train()
+            if not trained:
+                fnames += [f for f in self._candidate_features(cls, {**params, **(param or {})}, grid or {})
+                           if f not in fnames]
+            if len(missing := [f for f in fnames if f not in self._data.columns]) > 0:
                 l.error(f"Missing features in the input dataset:\n- {'\n- '.join(missing)}")
                 return False
-            self._data = self._data[classifier._feature_names]
-            self._features = {k: v for k, v in self._features.items() if k in classifier._feature_names}
+            self._data = self._data[fnames]
+            self._features = {k: v for k, v in self._features.items() if k in fnames}
         # if data has to be unlabelled, force values for column 'label'
         if unlabelled:
             self._target['label'] = NOT_LABELLED
@@ -250,11 +261,27 @@ class BaseModel(Entity):
         # if only data is to be processed (i.e. while testing), stop here, the rest is for training the model
         else:
             return True
+        # split the samples into train and test subsets BEFORE any feature selection, so that the selections below (and
+        #  the cross-validation in train()) only see the training samples ; the test subset is held out for evaluation
+        # if unsupervised learning, the split is not applicable and the test subset can be empty ; except for an LLM
+        #  that sees labels (few-shot examples or calibration), as its evaluation then requires samples it did not see
+        p = {**params, **(param or {})}
+        sees_labels = cls.category == "llm" and (p.get('few_shots', 0) > 0 or p.get('calibration') is not None)
+        if (no_split := self.algorithm.labelling == "none" and not sees_labels):
+            train_idx = list(range(len(self._data)))
+        # when supervised or semi-supervised, use a default split of 80% training and 20% testing
+        else:
+            from sklearn.model_selection import train_test_split
+            # NB: the split only depends on the number of samples and on the target, hence splitting row positions
+            #      gives the same subsets as splitting the data itself ; positions are given as a list, as an array
+            #      made with pbox's lazy 'np' alias would make sklearn use this alias as its array namespace
+            train_idx, test_idx = train_test_split(list(range(len(self._data))), test_size=kw.get('split_size', .2),
+                                                   random_state=42, stratify=self._target)
         # feature selection (1) based on variance ; apply variance threshold of 0.0 to remove useless features
         from sklearn.feature_selection import VarianceThreshold
         l.debug("> feature selection: remove 0-variance features")
         selector = VarianceThreshold()
-        selector.fit(self._data)
+        selector.fit(self._data.iloc[train_idx])
         kept_features = set(self._data.columns[selector.get_support(indices=True)])
         no_variance = sorted([f for f in self._features.keys() if f not in kept_features])
         if len(no_variance) > 0:
@@ -277,7 +304,7 @@ class BaseModel(Entity):
             else:
                 raise ValueError("mi_kbest shall either be a float in ]0.,1.[ or an integer greater or equal to 1")
             selector = SelectKBest(score_func=mutual_info_classif, k=k)
-            selector.fit(self._data, self._target)
+            selector.fit(self._data.iloc[train_idx], self._target.iloc[train_idx])
             kept_features = self._data.columns[selector.get_support(indices=True)]
             if len(removed := sorted([f for f in self._features.keys() if f not in kept_features])) > 0:
                 if has_fnames:
@@ -291,20 +318,16 @@ class BaseModel(Entity):
         if len(self._features) == 0:
             l.warning("No feature left after selection")
             return False
-        # finally compute train and test subsets
+        # finally set the train and test subsets (with the features kept after selection)
         class Dummy: pass
         self._train, self._test = Dummy(), Dummy()
         ds.logger.debug("> split data and target vectors to train and test subsets")
-        # if unsupervised learning, the split is not applicable and the test subset can be empty
-        if self.algorithm.labelling == "none":
+        if no_split:
             self._train.data, self._train.target = self._data, self._target
             self._test.data, self._test.target = pd.DataFrame(), pd.DataFrame()
-        # when supervised or semi-supervised, use a default split of 80% training and 20% testing
         else:
-            from sklearn.model_selection import train_test_split
-            tsize = kw.get('split_size', .2)
-            self._train.data, self._test.data, self._train.target, self._test.target = \
-                train_test_split(self._data, self._target, test_size=tsize, random_state=42, stratify=self._target)
+            self._train.data, self._train.target = self._data.iloc[train_idx], self._target.iloc[train_idx]
+            self._test.data, self._test.target = self._data.iloc[test_idx], self._target.iloc[test_idx]
         #FIXME: from there, self._train.data has columns of types float64 and bool ;
         #        for MBKMeans, it gives "TypeError: No matching signature found"
         #pd.to_numeric(s)
@@ -350,6 +373,26 @@ class BaseModel(Entity):
                 self._performance = pd.concat([self._performance, pd.DataFrame.from_records([row])], ignore_index=True)
         if len(self._data) > 0:
             self._save()
+    
+    @staticmethod
+    def _accepts_feature_names(cls):
+        """ Check if the algorithm's classifier selects its own input columns based on a 'feature_names' parameter. """
+        from .algorithm.custom import SelfSelectingFeaturesMixin
+        return isinstance(cls.base, type) and issubclass(cls.base, SelfSelectingFeaturesMixin)
+    
+    @staticmethod
+    def _candidate_features(cls, params, grid):
+        """ Get the features required by all the candidate classifiers of a grid search, for an algorithm whose
+             features depend on its parameters (e.g. blocksize for BintropyClassifier). """
+        from sklearn.model_selection import ParameterGrid
+        ref = list(cls.base(**params)._feature_names)
+        # only combine the values of the parameters that change the feature names (e.g. not 'confidence')
+        keys = [k for k, values in grid.items() if any(list(cls.base(**{**params, k: v})._feature_names) != ref \
+                                                       for v in values)]
+        features = []
+        for combination in (ParameterGrid({k: grid[k] for k in keys}) if len(keys) > 0 else []):
+            features += [f for f in cls.base(**{**params, **combination})._feature_names if f not in features]
+        return features
     
     @property
     def classifier(self):
@@ -863,8 +906,17 @@ class Model(BaseModel):
             l.error(f"'{algo}' won't work with a dataset that is not labelled")
             return
         l.info(f"Selected algorithm: {cls.description}")
+        # compute the parameters grid first, as it may require more features (i.e. when searching parameters that
+        #  define the features, like blocksize for BintropyClassifier) ; user-defined parameters are fixed, hence
+        #  removed from the grid
+        param = param or {}
+        param_grid = {k: list(v) if isinstance(v, range) else v for k, v in cls.parameters['cv'].items()
+                      if k not in param}
+        if cls.labelling == "none" and len(param_grid) > 0:
+            l.error(f"'{algo}' does not support grid search (while CV parameters are specified)")
+            return
         # prepare the dataset first, as we need to know the number of features for setting model's name
-        if not self._prepare(**kw):
+        if not self._prepare(param=param, grid=param_grid, **kw):
             return
         if self.name is None:
             c = sorted(collapse_formats(*ds._metadata['formats']))
@@ -890,17 +942,9 @@ class Model(BaseModel):
         # the LLM classifier needs the names of the features in the order of the input columns to build its prompts
         elif cls.category == "llm" and params.get('feature_names') is None:
             params['feature_names'] = list(self._train.data.columns)
-        param_grid = {k: list(v) if isinstance(v, range) else v for k, v in cls.parameters['cv'].items()}
-        if cls.labelling == "none" and len(param_grid) > 0:
-            l.error(f"'{algo}' does not support grid search (while CV parameters are specified)")
-            return
-        # apply user-defined parameters
+        # apply user-defined parameters (already removed from the grid)
         for n, v in param.items():
             params[n] = v
-            try:
-                del param_grid[n]
-            except KeyError:
-                pass
         # set particular parameters ;
         # - n_clusters
         if params.get('n_clusters') == "auto":
@@ -919,7 +963,8 @@ class Model(BaseModel):
                     select_params[str(n)] = int(v) if v.isdigit() else v
             from sklearn.feature_selection import RFECV
             feature_selector = RFECV(estimator=cls.base(**params), **select_params)
-            feature_selector.fit(self._data, self._target.values.ravel())
+            # NB: fit on the training subset only, so that the test subset is not used for selecting features
+            feature_selector.fit(self._train.data, self._train.target.values.ravel())
             self._data = self._data[self._data.columns[feature_selector.get_support(indices=True)]]
             removed = [f for f in self._features.keys() if f not in self._data]
             if len(removed) > 0:
@@ -935,6 +980,10 @@ class Model(BaseModel):
                 self._train.data = self._train.data[self._data.columns]
                 self._test.data = self._test.data[self._data.columns]
         l.info("Training model...")
+        # classifiers whose features depend on their parameters (e.g. BintropyClassifier) select their own columns by
+        #  name, as the grid search may give them the columns of all the candidates
+        if self._accepts_feature_names(cls) and params.get('feature_names') is None:
+            params['feature_names'] = list(self._train.data.columns)
         if len(self.pipeline.steps) and self.pipeline.steps[-1][0] == cls.description:
             self.pipeline.pop()
         self.pipeline.append((cls.description, cls.base(**params)))
@@ -947,7 +996,8 @@ class Model(BaseModel):
             # as we use a pipeline, we need to rename all parameters to [estimator name]__[parameter]
             param_grid = {f"{self.pipeline.steps[-1][0]}__{k}": v for k, v in param_grid.items()}
             grid = GridSearchCV(self.pipeline.pipeline, param_grid=param_grid, cv=cv, scoring="accuracy", n_jobs=n_jobs)
-            grid.fit(self._data, self._target.values.ravel())
+            # NB: search on the training subset only, so that the test subset is not used for selecting parameters
+            grid.fit(self._train.data, self._train.target.values.ravel())
             results = '\n'.join(f"  {m:0.3f} (+/-{s*2:0.03f}) for {_convert(p)}" \
                                 for m, s, p in zip(grid.cv_results_['mean_test_score'],
                                                    grid.cv_results_['std_test_score'],
@@ -959,6 +1009,16 @@ class Model(BaseModel):
             params.update(best_params)
             #if cls.is_weka():
             #    params['model'] = self
+            # if the selected classifier requires fewer features than the candidates altogether, keep only its own
+            if hasattr(clf := cls.base(**params), "_feature_names") and \
+               list(self._data.columns) != (fnames := list(clf._feature_names)):
+                l.debug(f"> features of the selected parameters:\n- {'\n- '.join(fnames)}")
+                self._data, self._train.data = self._data[fnames], self._train.data[fnames]
+                if len(self._test.data) > 0:
+                    self._test.data = self._test.data[fnames]
+                self._features = {k: v for k, v in self._features.items() if k in fnames}
+                if self._accepts_feature_names(cls):
+                    params['feature_names'] = fnames
             self.pipeline.pop()
             self.pipeline.append((cls.description, cls.base(**params)))
             Pipeline.silent = False
@@ -1087,7 +1147,7 @@ class DumpedModel(BaseModel):
         obj = joblib.load(str(self.path))
         cls = obj.__class__.__name__
         if "Pipeline" not in cls:
-            self.pipeline.append(("MinMaxScaler", default_scaler or MinMaxScaler)())
+            self.pipeline.append(("MinMaxScaler", MinMaxScaler()))
             self.pipeline.append((cls, obj))
         else:
             for s in obj.steps:
