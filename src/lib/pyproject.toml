@@ -17,6 +17,7 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 "*" = ["*.j2", "*.txt", "*.so"]
+"pbox.core.model.export.templates" = [".gitignore", "Makefile", "*.md", "*.toml", "*.yml"]
 
 [tool.system-requirements]
 ubuntu = ["libfuzzy-dev"]

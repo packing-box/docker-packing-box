@@ -1,0 +1,64 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python -m pip install pytest
+      - run: python -m pytest -q
+
+  pyz:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: make pyz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: $tool-pyz
+          path: dist/$tool.pyz
+
+  native:
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        # one runner per OS and CPU (Python cannot be cross-compiled) ; add other runners as needed (e.g. an Intel
+        #  macOS one if your GitHub plan provides it)
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, macos-latest]
+    runs-on: $${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python -m pip install nuitka
+      - name: Build with Nuitka
+        shell: bash
+        run: |
+          PYTHONPATH=src python -m nuitka --onefile --assume-yes-for-downloads --include-package=$package \
+            --output-dir=dist --output-filename=$tool-$${{ runner.os }}-$${{ runner.arch }} run.py
+      - name: Smoke test
+        shell: bash
+        run: ./dist/$tool-$${{ runner.os }}-$${{ runner.arch }}* --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: $tool-$${{ runner.os }}-$${{ runner.arch }}
+          path: dist/$tool-*
