@@ -66,6 +66,7 @@ target/
 
 # Project artifacts
 .idea
+.claude
 .vagrant
 .test
 .pytest_cache
