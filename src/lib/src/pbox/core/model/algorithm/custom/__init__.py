@@ -56,3 +56,26 @@ class IntOptions(Options):
         super().__init__(type=int, options=options, deprecated=deprecated)
 pv.IntOptions = IntOptions
 
+
+class SelfSelectingFeaturesMixin:
+    """Mixin for classifiers whose input features depend on their parameters (e.g. a block size).
+    
+    These classifiers take a `feature_names` parameter holding the names of the input columns, in order. They then pick
+     their own columns (`_feature_names`) by name, so that a grid search over the feature-defining parameters can be
+     given the columns of all the candidates at once. Without `feature_names` (and when X has no column names), X shall
+     hold exactly the columns of `_feature_names`, in the same order.
+    """
+    def _select_columns(self, X):
+        import numpy as np
+        names = getattr(X, "columns", None)
+        if names is None:
+            names = self.feature_names
+        X = np.asarray(X, dtype="float")
+        if names is None:
+            return X
+        if len(names := list(names)) != X.shape[1]:
+            raise ValueError(f"got {X.shape[1]} input columns while {len(names)} feature names were given")
+        if len(missing := [n for n in self._feature_names if n not in names]) > 0:
+            raise ValueError(f"missing input features: {', '.join(missing)}")
+        return X[:, [names.index(n) for n in self._feature_names]]
+

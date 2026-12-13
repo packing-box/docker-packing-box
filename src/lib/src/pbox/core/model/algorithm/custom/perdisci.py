@@ -29,7 +29,7 @@ class PerdisciClassifier(MLPClassifier):
             "number_rwx_sections",
             "number_addresses_in_iat",
             "entropy_pe_header",
-            "entropy_code_sections",
+            "entropy_code_section",
             "entropy_data_sections",
             "entropy",
         ]
@@ -56,11 +56,11 @@ class PerdisciClassifier(MLPClassifier):
     >>> from pbox.core.model.algorithm.custom.perdisci import PerdisciClassifier
     >>> from pbox.helpers import make_test_dataset
     >>> X_train, y_train, X_test, y_test = make_test_dataset(9)
-    >>> clf = PerdisciClassifier().fit(X_train, y_train)
+    >>> clf = PerdisciClassifier(random_state=0).fit(X_train, y_train)
     >>> clf.predict(X_test[:5, :])
-    array([1, 0, 1, 0, 1])
+    array([1, 0, 0, 0, 1])
     >>> clf.score(X_test, y_test)
-    0.8...
+    0.64
     """
     classes_ = np.array([0, 1])
     _feature_names = [
@@ -70,14 +70,24 @@ class PerdisciClassifier(MLPClassifier):
         "number_rwx_sections",
         "number_addresses_in_iat",
         "entropy_pe_header",
-        "entropy_code_sections",
+        "entropy_code_section",
         "entropy_data_sections",
         "entropy",
     ]
     
-    def __init__(self, **kwargs):
-        kwargs.pop("hidden_layer_sizes", None), kwargs.pop("activation", None)
-        super().__init__(hidden_layer_sizes=(5, ), activation="logistic", **kwargs)
+    # NB: the parameters of MLPClassifier are listed explicitly (except hidden_layer_sizes and activation, fixed as of
+    #      the study), as sklearn introspects the signature of __init__ (e.g. for cloning within a grid search)
+    def __init__(self, *, solver="adam", alpha=.0001, batch_size="auto", learning_rate="constant",
+                 learning_rate_init=.001, power_t=.5, max_iter=200, shuffle=True, random_state=None, tol=.0001,
+                 verbose=False, warm_start=False, momentum=.9, nesterovs_momentum=True, early_stopping=False,
+                 validation_fraction=.1, beta_1=.9, beta_2=.999, epsilon=1e-08, n_iter_no_change=10, max_fun=15000):
+        super().__init__(hidden_layer_sizes=(5, ), activation="logistic", solver=solver, alpha=alpha,
+                         batch_size=batch_size, learning_rate=learning_rate, learning_rate_init=learning_rate_init,
+                         power_t=power_t, max_iter=max_iter, shuffle=shuffle, random_state=random_state, tol=tol,
+                         verbose=verbose, warm_start=warm_start, momentum=momentum,
+                         nesterovs_momentum=nesterovs_momentum, early_stopping=early_stopping,
+                         validation_fraction=validation_fraction, beta_1=beta_1, beta_2=beta_2, epsilon=epsilon,
+                         n_iter_no_change=n_iter_no_change, max_fun=max_fun)
     
     def fit(self, X, y):
         return super().fit(X, y)

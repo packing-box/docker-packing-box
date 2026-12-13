@@ -1,5 +1,6 @@
 # -*- coding: UTF-8 -*-
 import numpy as np
+from scipy.special import expit
 from sklearn.base import BaseEstimator, ClassifierMixin
 from sklearn.utils._param_validation import ArrayOfLengthN, DictOfLengthAtLeastN, Interval, RealNotInt
 from sklearn.utils.validation import check_is_fitted
@@ -26,14 +27,14 @@ class TreadwellClassifier(ClassifierMixin, BaseEstimator):
     Constants
     ---------
     _feature_names : [
-            "has_non_standard_section",
-            "has_known_packer_section_names",
-            "is_ep_not_in_text_section",
-            "has_tls_data_directory_entry",
-            "has_dll_with_no_export",
-            "has_known_packer_section_names",
-            "is_import_functions_count<=2",
-            "is_iat_malformed",
+            "is_iat_malformed",                 # Abnormal_ordinals   (risk 10, weight 6)
+            "has_non_standard_section",         # Nonstd_name         (risk 1,  weight 6)
+            "is_ep_not_in_text_section",        # In_code             (risk 5,  weight 12)
+            "has_tls_data_directory_entry",     # TLSsection          (risk 10, weight 50)
+            "has_dll_with_no_export",           # DLL_no_export       (risk 5,  weight 20)
+            "has_known_packer_section_names",   # Flagged Section Name(risk 10, weight 100)
+            "is_import_functions_count<=2",     # Low function Call   (risk 10, weight 35)
+            "has_bad_pe_format",                # Other_badPEformat   (risk 10, weight 100)
         ]
     
     Parameters
@@ -63,42 +64,48 @@ class TreadwellClassifier(ClassifierMixin, BaseEstimator):
     >>> X_train, y_train, X_test, y_test = make_test_dataset(8)
     >>> clf = TreadwellClassifier().fit(X_train, y_train)
     >>> clf.predict(X_test[:5, :])
-    array([1, 0, 1, 1, 1])
+    array([1, 0, 1, 0, 1])
     >>> clf.score(X_test, y_test)
-    0.8...
+    0.76
     """
     classes_ = np.array([0, 1])
     # features, in the order specified in the paper to match to the weights and risk coefficients
     _feature_names = [
+        "is_iat_malformed",
         "has_non_standard_section",
-        "has_known_packer_section_names",
         "is_ep_not_in_text_section",
         "has_tls_data_directory_entry",
         "has_dll_with_no_export",
         "has_known_packer_section_names",
         "is_import_functions_count<=2",
-        "is_iat_malformed",
+        "has_bad_pe_format",
     ]
     _parameter_constraints = {
         'confidence':        [Interval(RealNotInt, 0., 1., closed="both")],
-        'risk_coefficients': [ArrayOfLengthN(14), DictOfLengthAtLeastN(14), None],
-        'weights':           [ArrayOfLengthN(14), DictOfLengthAtLeastN(14), None],
+        'risk_coefficients': [ArrayOfLengthN(8), DictOfLengthAtLeastN(8), None],
+        'weights':           [ArrayOfLengthN(8), DictOfLengthAtLeastN(8), None],
     }
     
     def __init__(self, confidence=.99, weights=None, risk_coefficients=None):
+        # NB: parameters are kept as they are input (required by sklearn.base.clone) ; see _array(...)
         self.confidence = confidence
-        self.weights = DEFAULT_WEIGHTS if weights is None else weights
-        self.risk_coefficients = RISK_COEFFICIENTS if risk_coefficients is None else risk_coefficients
+        self.weights = weights
+        self.risk_coefficients = risk_coefficients
         self._validate_params()
-        if isinstance(self.weights, dict):
-            self.weights = np.array([self.weights[f] for f in self._feature_names])
-        if isinstance(self.risk_coefficients, dict):
-            self.risk_coefficients = np.array([self.risk_coefficients[f] for f in self._feature_names])
         self.threshold_ = THRESHOLD_FROM_STUDY
     
+    def _array(self, value, default):
+        """ Turn a weights or risk coefficients parameter into an array in the order of the features. """
+        if value is None:
+            return default
+        if isinstance(value, dict):
+            return np.array([value[f] for f in self._feature_names], dtype="float")
+        return np.array(value, dtype="float")
+    
     def _compute_scores(self, X):
-        """ Risk computation method. """
-        return np.sum(np.array(X, dtype="float") * self.weights * self.risk_coefficients, axis=1) / sum(self.weights)
+        """ Risk computation method: R = sum(w_i * r_i * x_i) / sum(w_i). """
+        w, r = self._array(self.weights, DEFAULT_WEIGHTS), self._array(self.risk_coefficients, RISK_COEFFICIENTS)
+        return np.sum(np.array(X, dtype="float") * w * r, axis=1) / np.sum(w)
     
     def fit(self, X, y):
         """
@@ -107,10 +114,7 @@ class TreadwellClassifier(ClassifierMixin, BaseEstimator):
         Parameters
         ----------
         X : {array-like, sparse matrix} of shape (n_samples, 8)
-            The training input samples. Each sample shall have eight columns:
-            "has_non_standard_section", "has_known_packer_section_names", "is_ep_not_in_text_section",
-            "has_tls_data_directory_entry", "has_dll_with_no_export", "has_known_packer_section_names",
-            "is_import_functions_count<=2", "is_iat_malformed".
+            The training input samples, with the eight columns of _feature_names (in this order).
         
         y : array-like of shape (n_samples,)
             The target values (class labels in classification).
@@ -120,12 +124,13 @@ class TreadwellClassifier(ClassifierMixin, BaseEstimator):
         self : object
             Fitted estimator.
         """
+        y = np.asarray(y).ravel()
         # (1) compute the risk score for each sample
         scores = self._compute_scores(X)
         # (2) select the minimal value from the computed risk score given the confidence parameter
         self.threshold_ = np.quantile(scores[y == 0], self.confidence)
         self.score_range_y0_ = (float(min(scores[y == 0])), float(max(scores[y == 0])))
-        self.score_range_y1_ = (float(min(scores[y == 1])), float(max(scores[y == 1])))
+        self.score_range_y1_ = (float(min(scores[y == 1])), float(max(scores[y == 1]))) if np.any(y == 1) else None
         return self
     
     def predict(self, X):
@@ -136,10 +141,7 @@ class TreadwellClassifier(ClassifierMixin, BaseEstimator):
         Parameters
         ----------
         X : {array-like, sparse matrix} of shape (n_samples, 8)
-            The training input samples. Each sample shall have eight columns:
-            "has_non_standard_section", "has_known_packer_section_names", "is_ep_not_in_text_section",
-            "has_tls_data_directory_entry", "has_dll_with_no_export", "has_known_packer_section_names",
-            "is_import_functions_count<=2", "is_iat_malformed".
+            The training input samples, with the eight columns of _feature_names (in this order).
         
         Returns
         -------
@@ -156,10 +158,7 @@ class TreadwellClassifier(ClassifierMixin, BaseEstimator):
         Parameters
         ----------
         X : {array-like, sparse matrix} of shape (n_samples, 8)
-            The input samples. Each sample shall have eight columns:
-            "number_wx_sections", "number_x_not_code_or_not_x_code_sections", "number_sections_name_not_printable",
-            "has_no_x_section", "is_sum_of_all_sections>file_size", "is_pos_pe_sig<size_of_image_dos_header",
-            "is_ep_not_in_x_section" and "is_ep_not_in_code_section".
+            The input samples, with the eight columns of _feature_names (in this order).
         
         Returns
         -------
@@ -168,7 +167,7 @@ class TreadwellClassifier(ClassifierMixin, BaseEstimator):
             threshold, respectively.
         """
         check_is_fitted(self, attributes=["threshold_"])
-        # sigmoid function for probability estimation
-        proba = 1 / (1 + np.exp(-self._compute_scores(X)))
+        # sigmoid function centered on the threshold for probability estimation (0.5 at the threshold)
+        proba = expit(self._compute_scores(X) - self.threshold_)
         return np.vstack((1 - proba, proba)).T
 

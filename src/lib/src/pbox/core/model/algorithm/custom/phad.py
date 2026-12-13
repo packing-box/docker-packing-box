@@ -1,5 +1,6 @@
 # -*- coding: UTF-8 -*-
 import numpy as np
+from scipy.special import expit
 from sklearn.base import BaseEstimator, ClassifierMixin
 from sklearn.utils._param_validation import Interval, RealNotInt
 from sklearn.utils.validation import check_is_fitted
@@ -37,8 +38,8 @@ class PHADClassifier(ClassifierMixin, BaseEstimator):
     Parameters
     ----------
     confidence : float, default=1.
-        The confidence level for computing the threshold if the minimum Euclidean distance for packed samples is
-        beneath the Euclidean distance for not-packed samples.
+        The proportion of packed samples whose Euclidean distance shall be above the threshold ; with 1., the
+         threshold is the minimum distance among packed samples, as in the study.
     
     References
     ----------
@@ -53,9 +54,9 @@ class PHADClassifier(ClassifierMixin, BaseEstimator):
     >>> X_train, y_train, X_test, y_test = make_test_dataset(8)
     >>> clf = PHADClassifier().fit(X_train, y_train)
     >>> clf.predict(X_test[:5, :])
-    array([0, 1, 0, 0, 1])
+    array([1, 1, 1, 1, 1])
     >>> clf.score(X_test, y_test)
-    0.8...
+    0.44
     """
     classes_ = np.array([0, 1])
     _feature_names = [
@@ -97,17 +98,18 @@ class PHADClassifier(ClassifierMixin, BaseEstimator):
         self : object
             Fitted estimator.
         """
+        X, y = np.asarray(X, dtype="float"), np.asarray(y).ravel()
+        if not np.any(y == 1):
+            raise ValueError("PHAD requires packed samples (label 1) for computing its threshold")
         # (1) compute Euclidian distances of X's rows to the null vector (not-packed characteristics are all 0's) for
         #      label 1 (packed)
-        d = np.sort(np.linalg.norm(X[y == 1], axis=1))
-        # (2) select the minimal value from the computed Euclidian distances given the confidence parameter
-        self.threshold_ = d[max(min(int(np.floor(self.confidence * len(d)) - 1), len(d) - 1), 0)]
-        # for information, compute the resulting confidence on label 0 (not packed)
-        d = np.sort(np.linalg.norm(X[y == 0], axis=1))
-        j = len(d) - 1
-        while d[j] >= self.threshold_:
-            j -= 1
-        self.confidence_y0_ = (j + 1) / len(d)
+        d1 = np.linalg.norm(X[y == 1], axis=1)
+        # (2) select the minimal distance among packed samples (confidence=1.), or the one that keeps the given
+        #      proportion of packed samples above the threshold
+        self.threshold_ = float(np.quantile(d1, 1. - self.confidence, method="lower"))
+        # for information, compute the resulting proportion of not-packed samples (label 0) below the threshold
+        d0 = np.linalg.norm(X[y == 0], axis=1)
+        self.confidence_y0_ = float(np.mean(d0 < self.threshold_)) if len(d0) > 0 else None
         return self
     
     def predict(self, X):
@@ -129,7 +131,7 @@ class PHADClassifier(ClassifierMixin, BaseEstimator):
             The predicted labels (0 or 1).
         """
         check_is_fitted(self, attributes=["threshold_"])
-        return (np.linalg.norm(X, axis=1) > self.threshold_).astype(int)
+        return (np.linalg.norm(np.asarray(X, dtype="float"), axis=1) >= self.threshold_).astype(int)
     
     def predict_proba(self, X):
         """
@@ -150,7 +152,7 @@ class PHADClassifier(ClassifierMixin, BaseEstimator):
             threshold, respectively.
         """
         check_is_fitted(self, attributes=["threshold_"])
-        d = np.linalg.norm(X, axis=1)
-        proba_packed = np.clip((d - self.threshold_) / np.max(d - self.threshold_), 0, 1)
+        # sigmoid function centered on the threshold for probability estimation (0.5 at the threshold)
+        proba_packed = expit(np.linalg.norm(np.asarray(X, dtype="float"), axis=1) - self.threshold_)
         return np.vstack((1 - proba_packed, proba_packed)).T
 

@@ -1,6 +1,6 @@
 # -*- coding: UTF-8 -*-
 import numpy as np
-import scipy.stats as stats
+from scipy.special import expit
 from sklearn.base import BaseEstimator, ClassifierMixin
 from sklearn.utils._param_validation import Interval, RealNotInt
 from sklearn.utils.validation import check_is_fitted
@@ -28,8 +28,10 @@ class REMINDerClassifier(ClassifierMixin, BaseEstimator):
     
     Parameters
     ----------
-    confidence : float, default=0.9999
-        The confidence level for computing the threshold for the entropy of the entry point section.
+    confidence : float, default=.99
+        The confidence level for computing the threshold for the entropy of the entry point section: the threshold is
+         the lower bound of the (empirical) interval holding this proportion of the entry point section entropies of
+         packed samples, as in the study (99%: 6.85 to 7.99, which is not symmetric around the mean of 7.68).
     
     References
     ----------
@@ -45,9 +47,9 @@ class REMINDerClassifier(ClassifierMixin, BaseEstimator):
     >>> X_train, y_train, X_test, y_test = make_test_dataset(2)
     >>> clf = REMINDerClassifier().fit(X_train, y_train)
     >>> clf.predict(X_test[:5, :])
-    array([1, 0, 1, 0, 1])
+    array([1, 1, 1, 0, 1])
     >>> clf.score(X_test, y_test)
-    0.8...
+    1.0
     """
     classes_ = np.array([0, 1])
     _feature_names = [
@@ -58,7 +60,7 @@ class REMINDerClassifier(ClassifierMixin, BaseEstimator):
         'confidence':  [Interval(RealNotInt, 0., 1., closed="both")],
     }
     
-    def __init__(self, confidence=0.9999):
+    def __init__(self, confidence=.99):
         self.confidence = confidence
         self._validate_params()
         self.entropy_threshold_ = THRESHOLD_FROM_STUDY
@@ -81,9 +83,13 @@ class REMINDerClassifier(ClassifierMixin, BaseEstimator):
         self : object
             Fitted estimator.
         """
-        Xe = X[y == 1]
-        entropies = Xe[Xe[:, 0] == True][:, 1]
-        self.entropy_threshold_ = np.mean(entropies) - stats.norm.ppf((1 + self.confidence) / 2) * np.std(entropies)
+        X, y = np.asarray(X, dtype="float"), np.asarray(y).ravel()
+        # as in the study, the entropies of the entry point sections of all the packed samples are considered
+        entropies = X[y == 1][:, 1]
+        entropies = entropies[~np.isnan(entropies)]
+        if len(entropies) == 0:
+            raise ValueError("REMINDer requires packed samples (label 1) for computing its threshold")
+        self.entropy_threshold_ = float(np.quantile(entropies, (1 - self.confidence) / 2))
         return self
     
     def predict(self, X):
@@ -102,7 +108,28 @@ class REMINDerClassifier(ClassifierMixin, BaseEstimator):
             The predicted labels (0 or 1).
         """
         check_is_fitted(self, attributes=["entropy_threshold_"])
+        X = np.asarray(X, dtype="float")
         is_ep_in_w_section, entropy_ep_section = X[:, 0], X[:, 1]
-        y_pred = (is_ep_in_w_section == True) & (entropy_ep_section >= self.entropy_threshold_)
+        y_pred = (is_ep_in_w_section > 0) & (entropy_ep_section >= self.entropy_threshold_)
         return y_pred.astype(int)
+    
+    def predict_proba(self, X):
+        """
+        Predict the probability of each sample in X being packed: 0 if the entry point section is not writable,
+         otherwise a sigmoid of the entropy of the entry point section centered on the threshold (0.5 at the threshold).
+        
+        Parameters
+        ----------
+        X : {array-like, sparse matrix} of shape (n_samples, 2)
+            The input samples. Each sample shall have two columns: "is_ep_in_w_section" and "entropy_ep_section".
+        
+        Returns
+        -------
+        probabilities : array, shape (n_samples, 2)
+            The probabilities of the samples being not packed and packed, respectively.
+        """
+        check_is_fitted(self, attributes=["entropy_threshold_"])
+        X = np.asarray(X, dtype="float")
+        proba = (X[:, 0] > 0) * expit(X[:, 1] - self.entropy_threshold_)
+        return np.vstack((1 - proba, proba)).T
 
