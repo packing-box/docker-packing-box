@@ -85,7 +85,7 @@ class AbstractParsedExecutable(ABC, CustomReprMixin, GetItemMixin):
             e += (e_s := s.entropy_k_top_bytes(k, max_entropy))
             if e_s > 0.:
                 n += 1
-        return e / n
+        return e / (n or 1)  # no section with a positive entropy (e.g. no section at all)
     
     @cached_result
     def block_entropy(self, blocksize=256, ignore_half_block_zeros=False, ignore_half_block_same_byte=True,

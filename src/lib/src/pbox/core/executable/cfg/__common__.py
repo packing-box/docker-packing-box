@@ -195,6 +195,31 @@ class CFG(GetItemMixin, ResetCachedPropertiesMixin):
                 r.update((n[i-1], n[i]))
         return r
     
+    @cached_property
+    def number_undecodable_blocks(self):
+        """ Number of blocks reachable from the entry point that cannot be fully disassembled, i.e. whose instructions
+             do not cover the whole block (unknown opcodes). """
+        n = 0
+        for node in self.iternodes():
+            if node.size and node.block:
+                if sum(insn.size for insn in node.block.disassembly.insns) < node.block.size:
+                    n += 1
+        return n
+
+    @cached_property
+    def referenced_opcodes_entropy(self):
+        """ Shannon entropy of the opcode mnemonics of the instructions reachable from the entry point. """
+        from collections import Counter
+        from math import log2
+        counts = Counter(m for m, _ in self.iterinsns())
+        t = sum(counts.values())
+        return -sum((c / t) * log2(c / t) for c in counts.values()) if t > 0 else 0.
+
+    @cached_property
+    def referenced_size(self):
+        """ Total size of the blocks reachable from the entry point (referenced instructions). """
+        return sum(node.size or 0 for node in self.iternodes())
+
     # ------------------------------------------ LAZY ONE-TIME COMPUTATIONS --------------------------------------------
     @cached_property
     def acyclic_graph(self):

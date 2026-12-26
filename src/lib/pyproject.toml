@@ -59,6 +59,7 @@ dependencies = [
   "pydantic-core",
   "pyelftools",
   "pypcode",
+  "python-magic",
   "python-tlsh",
   "pwntools",
   "pycdlib",

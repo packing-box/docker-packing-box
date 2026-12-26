@@ -21,7 +21,7 @@ _listify = lambda l: [[int(x, 16) for x in s.split(', ')] for s in l]
 def get_pe_data():
     """ Derive other PE-specific data from this of ~/.packing-box/data/pe. """
     from ....helpers.data import get_data
-    d = get_data("PE")
+    d = dict(get_data("PE"))  # a copy: the data are cached, and this function is called once per alteration
     d['COMMON_API_IMPORTS'] = [(lib, api) for lib, lst in d.pop('COMMON_DLL_IMPORTS').items() for api in lst]
     for k in ["COMMON_PACKER_SECTION_NAMES", "STANDARD_SECTION_NAMES"]:
         d[k] = valid_names(d[k])
@@ -50,6 +50,7 @@ def add_API_to_IAT(*args):
         raise ValueError("Library and API names shall be provided")
     @supported_parsers("lief")
     def _add_API_to_IAT(parsed, logger):
+        from ..parsers.lief.__common__ import lief
         logger.debug(f">> selected API import: {lib_name} - {api}")
         # Some packers create the IAT at runtime. It is sometimes in an empty section, which has offset 0. In this case,
         #  the header is overwritten by the patching operation. So, in this case, we don't patch at all.
@@ -57,7 +58,13 @@ def add_API_to_IAT(*args):
         for library in parsed.imports:
             if library.name.lower() == lib_name.lower():
                 logger.debug(">> adding API import...")
-                library.add_entry(api)
+                if hasattr(lief.PE.Builder, "config_t"):
+                    # LIEF >= 0.17 keeps the original IAT slots of a library in place ; growing its list of entries
+                    #  would overflow onto the slots of the next library, hence a new descriptor for the same library
+                    #  (allowed by the PE format and the Windows loader)
+                    parsed.add_import(library.name).add_entry(api)
+                else:
+                    library.add_entry(api)
                 parsed._build_cfg.update(imports=True, patch_imports=patch_imports)
                 return
         add_lib_to_IAT(lib_name)(parsed, logger)
@@ -91,16 +98,31 @@ def add_lib_to_IAT(library):
     @supported_parsers("lief")
     def _add_lib_to_IAT(parsed, logger):
         logger.debug(">> adding library...")
-        parsed.add_library(library)
+        # add_library was renamed add_import in LIEF 0.17
+        (parsed.add_import if hasattr(parsed._parsed, "add_import") else parsed.add_library)(library)
         parsed._build_cfg['imports'] = True
     return _add_lib_to_IAT
+
+
+# characteristics of the types of sections, as added by lief.PE.Binary.add_section(section, type) in LIEF <= 0.16 (the
+#  types disappeared in LIEF 0.17)
+_SECTION_TYPE_FLAGS = {
+    'TEXT':       ("CNT_CODE", "MEM_EXECUTE", "MEM_READ"),
+    'DATA':       ("CNT_INITIALIZED_DATA", "MEM_READ", "MEM_WRITE"),
+    'BSS':        ("CNT_UNINITIALIZED_DATA", "MEM_READ", "MEM_WRITE"),
+    'IDATA':      ("CNT_INITIALIZED_DATA", "MEM_READ", "MEM_WRITE"),
+    'RESOURCE':   ("CNT_INITIALIZED_DATA", "MEM_READ"),
+    'RELOCATION': ("CNT_INITIALIZED_DATA", "MEM_READ", "MEM_DISCARDABLE"),
+}
 
 
 def add_section(name, section_type=None, characteristics=None, data=b""):
     """ Add a section (uses lief.PE.Binary.add_section).
     
     :param name:            name of the new section
-    :param section_type:    type of the new section (lief.PE.SECTION_TYPE)
+    :param section_type:    type of the new section (one of parsed.SECTION_TYPES, e.g. TEXT or DATA) ; it adds the
+                             characteristics of this type and accounts for the section in the sizes of code or data of
+                             the optional header
     :param characteristics: characteristics of the new section
     :param data:            content of the new section
     :return:                modifier function
@@ -118,7 +140,21 @@ def add_section(name, section_type=None, characteristics=None, data=b""):
         new_section.content = list(data)
         new_section.characteristics = characteristics or parsed.SECTION_CHARACTERISTICS['MEM_READ'] | \
                                                          parsed.SECTION_CHARACTERISTICS['MEM_EXECUTE']
-        parsed.add_section(new_section, section_type or parsed.SECTION_TYPES['UNKNOWN'])
+        if hasattr(lief.PE, "SECTION_TYPES"):  # LIEF <= 0.16: the type is handled by LIEF
+            parsed.add_section(new_section, section_type or parsed.SECTION_TYPES['UNKNOWN'])
+        else:  # LIEF >= 0.17: add the characteristics of the type and update the sizes of the optional header
+            stype = getattr(section_type, "name", section_type) or "UNKNOWN"
+            for flag in _SECTION_TYPE_FLAGS.get(stype, ()):
+                new_section.characteristics |= int(lief.PE.Section.CHARACTERISTICS[flag])
+            section = parsed.add_section(new_section)
+            oh = parsed.optional_header
+            # the sizes are the sums over the sections of each kind (PE format specification)
+            if stype == "TEXT":
+                oh.sizeof_code += section.sizeof_raw_data
+            elif stype == "BSS":
+                oh.sizeof_uninitialized_data += section.virtual_size
+            elif stype in _SECTION_TYPE_FLAGS:
+                oh.sizeof_initialized_data += section.sizeof_raw_data
         parsed._build_cfg['overlay'] = True
     return _add_section
 
@@ -182,46 +218,57 @@ def append_to_section(name, data):
 def move_entrypoint_to_new_section(name, section_type=None, characteristics=None, pre_data=b"", post_data=b"",
                                    with_dead_code=True):
     """ Set the entrypoint (EP) to a new section added to the binary that contains code to jump back to the original EP.
-        The new section contains *pre_data*, then the code to jump back to the original EP, and finally *post_data*.
-        (*code_data* is the code to be executed before the jump back to the OEP).
+        The new section contains *pre_data*, then the code of the new EP, ending with the jump back to the original
+         EP, and finally *post_data*. This code leaves the registers, the flags and the stack as they were at the new
+         EP, as the code of the original EP may rely on them (e.g. EBX holds the address of the PEB in a PE32).
     
-    :param name: name of the section to be tampered with
-    :param data: data to be appended at the end of the section
+    :param name:            name of the new section
+    :param section_type:    type of the new section (TEXT by default, see add_section)
+    :param characteristics: characteristics of the new section (readable and executable by default)
+    :param pre_data:        data before the code of the new section
+    :param post_data:       data after the code of the new section
+    :param with_dead_code:  add code that does nothing (see dead_code.txt) before the jump back to the original EP
     """
     _trampoline = lambda oep_or_offset: [0xE9, *list(oep_or_offset.to_bytes(4, "little", signed=oep_or_offset < 0))]
     @supported_parsers("lief")
     def _move_entrypoint_to_new_section(parsed, logger):
         from random import randint, sample
-        section = parsed.section(name, original=True)
-        logger.debug(f">> moving entrypoint to new section: {section.name}")
-        oep, ep_data = parsed.optional_header.addressof_entrypoint, []
-        # randomly add prolog (mostly found in NotPacked binaries)
-        #   push ebp / mov ebp, esp /&/ sub esp, 0xc
-        code_data = [[0x55, 0x8b, 0xec], []][randint(0, 1)] + [0x83, 0xec, 0x0c]
-        # add dead code (dummy instructions that do nothing)
+        logger.debug(f">> moving entrypoint to new section: {name}")
+        oep = parsed.optional_header.addressof_entrypoint
+        x64 = str(parsed.optional_header.magic).endswith("PE32_PLUS")
+        w = [0x48] if x64 else []  # REX.W prefix: 64-bit operand size (RSP, RBP)
+        # randomly add a stack frame (mostly found in NotPacked binaries)
+        #   push ebp / mov ebp, esp  (push rbp / mov rbp, rsp)
+        frame = randint(0, 1) == 1
+        code = ([0x55] + w + [0x8b, 0xec]) if frame else []
+        #   sub esp, 0xc  (sub rsp, 0xc)
+        code += w + [0x83, 0xec, 0x0c]
+        # add dead code (dummy instructions), between a backup and a restoration of the registers and the flags, as
+        #  some of these instructions change registers (e.g. XOR EAX, EAX)
         if with_dead_code:
-            from random import randint
             dead_code, dcr = get_pe_data()["DEAD_CODE"], _DEAD_CODE_MAX_REPEAT
-            # select k random elements from the dead_code list (with random number of repetitions for each element,
-            #  allowing for repetition)
-            _dc_data = sample(dead_code, k=randint(*_DEAD_CODE_BOUNDS),
-                              counts=[randint(dcr - (dcr // 2), dcr) for _ in range(len(dead_code))])
-            _dc_data = ([x for l in _dc_data for x in l] if isinstance(_dc_data[0], list) else _dc_data) \
-                       if isinstance(_dc_data, list) else _dc_data
-            # restore stack (add esp, 0xc)
-            code_data += [0x83, 0xc4, 0x0c]
-            # add dead code to be executed before the jump back to the original EP
-            ep_data += code_data
-        # add trampoline code
-        ep_data += _trampoline(oep)
+            # select k random elements from the dead_code list (with random number of repetitions for each element)
+            counts = [randint(dcr - (dcr // 2), dcr) for _ in range(len(dead_code))]
+            dc = [b for instr in sample(dead_code, k=min(randint(*_DEAD_CODE_BOUNDS), sum(counts)), counts=counts)
+                  for b in instr]
+            if x64:  # push rax, rcx, rdx, rbx, rbp, rsi, rdi / pushfq ... popfq / pop in reverse order
+                save, restore = [0x50, 0x51, 0x52, 0x53, 0x55, 0x56, 0x57, 0x9c], [0x9d, 0x5f, 0x5e, 0x5d, 0x5b, 0x5a,
+                                                                                   0x59, 0x58]
+            else:    # pushad / pushfd ... popfd / popad
+                save, restore = [0x60, 0x9c], [0x9d, 0x61]
+            code += save + dc + restore
+        # restore the stack: add esp, 0xc (add rsp, 0xc) and pop ebp (pop rbp)
+        code += w + [0x83, 0xc4, 0x0c] + ([0x5d] if frame else [])
+        stub = list(pre_data) + code
         _characteristics = characteristics or parsed.SECTION_CHARACTERISTICS['MEM_READ'] | \
                                               parsed.SECTION_CHARACTERISTICS['MEM_EXECUTE']
-        # create new section
-        add_section(section, section_type or parsed.SECTION_TYPES['TEXT'], _characteristics,
-                    list(pre_data) + ep_data + list(post_data))(parsed, logger)
-        # update content and trampoline offset (do it after to know the address of the new section)
-        offset = oep - (section.virtual_address + len(pre_data) + len(ep_data))
-        section.content = list(pre_data) + code_data + _trampoline(offset) + list(post_data)
+        # create new section (with a placeholder for the jump), then get it as its address is known once added
+        add_section(name, section_type or parsed.SECTION_TYPES['TEXT'], _characteristics,
+                    stub + _trampoline(0) + list(post_data))(parsed, logger)
+        section = parsed.section(name, original=True)
+        # jump back to the original EP, relative to the end of the jump instruction
+        offset = oep - (section.virtual_address + len(stub) + 5)
+        section.content = stub + _trampoline(offset) + list(post_data)
         # update EP
         parsed.optional_header.addressof_entrypoint = section.virtual_address + len(pre_data)
     return _move_entrypoint_to_new_section

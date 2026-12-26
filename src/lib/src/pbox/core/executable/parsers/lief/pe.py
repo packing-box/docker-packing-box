@@ -6,6 +6,8 @@ from .__common__ import *
 
 __all__ = ["PE"]
 
+_PEID_DB = None  # PEiD signatures database, loaded at first use (see PE.peid_signatures)
+
 
 _FLAGS = {
     'MEM_DISCARDABLE': "D",
@@ -24,7 +26,13 @@ _FLAG_RENAME = {
 def __init_pe():
     _p, _rn = cached_property, lambda sk: _FLAG_RENAME.get(sk, sk).lower().replace("mem_", "").replace("_", "")
     sec_chars = {k: v for k, v in getattr(lief.PE.Section.CHARACTERISTICS, "_member_map_").items()}
-    sec_types = {k: v for k, v in getattr(lief.PE.SECTION_TYPES, "_member_map_").items()}
+    try:  # LIEF <= 0.16
+        sec_types = {k: v for k, v in getattr(lief.PE.SECTION_TYPES, "_member_map_").items()}
+    except AttributeError:  # LIEF >= 0.17 has no section types anymore ; keep their names for pbox (see
+        #                      modifiers.pe.add_section, which turns a type into what LIEF used to derive from it)
+        from enum import Enum
+        sec_types = {k: v for k, v in Enum("SECTION_TYPES", "TEXT TLS IDATA DATA BSS RESOURCE RELOCATION EXPORT DEBUG "
+                                                            "LOAD_CONFIG UNKNOWN")._member_map_.items()}
     is_ = {f'is_{_rn(k)}': _make_property(k) for k in _FLAGS}
     PESection = get_part_class("PESection",
         characteristics="characteristics",
@@ -48,11 +56,22 @@ def __init_pe():
         TEXT = ".text"
         
         def _get_builder(self):
-            builder = lief.PE.Builder(self._parsed)
+            # the overlay is not built (it fails when adding a section to the binary) but appended by Binary.build
+            if hasattr(lief.PE.Builder, "config_t"):  # LIEF >= 0.17: the operations are set in a configuration
+                config = lief.PE.Builder.config_t()
+                for instruction, flag in list(self._build_cfg.items()):
+                    # NB: 'patch_imports' has no equivalent anymore ; LIEF keeps the original IAT slots in place, so
+                    #      that the references of the code to them remain valid (see modifiers.pe.add_API_to_IAT)
+                    if hasattr(config, instruction):
+                        setattr(config, instruction, flag)
+                    del self._build_cfg[instruction]
+                config.overlay = False
+                return lief.PE.Builder(self._parsed, config)
+            builder = lief.PE.Builder(self._parsed)  # LIEF <= 0.16: one method per operation
             for instruction, flag in list(self._build_cfg.items()):
                 getattr(builder, instruction if instruction.startswith("patch") else f"build_{instruction}")(flag)
                 del self._build_cfg[instruction]
-            builder.build_overlay(False)  # build_overlay(True) fails when adding a section to the binary
+            builder.build_overlay(False)
             return builder
         
         @property
@@ -80,18 +99,44 @@ def __init_pe():
         @property
         def iat(self):
             class IAT(CustomReprMixin, GetItemMixin):
-                __slots__ = ["entries", "rva", "section", "size", "type"]
+                __slots__ = ["entries", "has_section", "rva", "section", "size", "type"]
                 def __init__(self2):
                     iat = self._parsed.data_directory(lief.PE.DataDirectory.TYPES.IMPORT_TABLE)
                     for attr in self2.__slots__:
-                        if attr == "section":
-                            self2.section = PESection(iat.section, self)
-                            continue
-                        elif attr == "entries":
-                            pass #iat.entries = #TODO
-                        setattr(self2, attr, getattr(iat, attr))
+                        if attr == "section":  # None when the table is in no section (e.g. built at runtime)
+                            self2.section = PESection(iat.section, self) if iat.has_section else None
+                        elif attr == "entries":  # (library, entry) of the imported functions
+                            self2.entries = [(dll.name, e) for dll in self._parsed.imports for e in dll.entries]
+                        else:
+                            setattr(self2, attr, getattr(iat, attr))
             return IAT()
         
+        @cached_result
+        def peid_signatures(self, ep_only=True):
+            """ Names of the PEiD signatures (packers, cryptors, but also compilers) matching the binary. """
+            global _PEID_DB
+            if _PEID_DB is None:  # loading the signatures database is costly, hence do it only once
+                from peid import SignaturesTree
+                _PEID_DB = SignaturesTree()
+            return _PEID_DB.match(str(self.path), ep_only, False, True) or []
+
+        @property
+        def import_entries(self):
+            """ Entries of the imported functions, regular (delayed=False) and delay-loaded (delayed=True), with their
+                 attributes made available as keys (as LIEF's ImportEntry objects cannot be used with features'
+                 expressions). """
+            class ImportEntry(CustomReprMixin, GetItemMixin):
+                __slots__ = ["delayed", "dll", "hint", "is_ordinal", "name", "ordinal"]
+                def __init__(self2, dll, entry, delayed):
+                    self2.delayed, self2.dll, self2.is_ordinal = delayed, dll.name, entry.is_ordinal
+                    self2.hint, self2.name = entry.hint, entry.name
+                    # LIEF only provides the ordinal when importing by ordinal
+                    self2.ordinal = entry.ordinal if entry.is_ordinal else None
+            for delayed, imports in [(False, self._parsed.imports), (True, self._parsed.delay_imports)]:
+                for dll in imports:
+                    for entry in dll.entries:
+                        yield ImportEntry(dll, entry, delayed)
+
         @property
         def imported_apis(self):
             return {(dll.name, api.name) for dll in self.imports for api in dll.entries}
