@@ -5,7 +5,7 @@ Assess the overall quality of the dataset by computing a normalized score based 
 from ...helpers import *
 
 
-__all__ = ["balance", "Scores"]
+__all__ = ["Scores"]
 
 _FILE_BALANCE_FIELDS = ("format", "signature", "size")
 _WEIGHTS = {
@@ -31,13 +31,68 @@ def balance(dataset, field, margin=None):
     return 1. - abs(max(0, (counts := data.value_counts(normalize=True)).max() - counts.min() - 2 * (margin or .0)))
 
 
+def dbscan_outliers(dataset, eps=None, min_samples=None, pca_components=.99):
+    """ Detect outliers with DBSCAN on the standardized and PCA-reduced feature values of the dataset (see:
+         https://github.com/packing-box/experiments-quality-datasets/blob/main/Final/dbscan_pca.py).
+    
+    :param eps:         maximum distance between neighbors ; when None, it is set to a robust upper bound of the
+                         distances to the 'min_samples'-th nearest neighbor, that is, median + 4 * MAD of their
+                         logarithm (scale-free, and not driven by the outliers themselves)
+    :param min_samples: minimum number of neighbors (including the sample itself) for a core sample ; when None, it is
+                         set to 2% of the samples (at least 5 and at most 10% of the samples), so that groups of
+                         samples smaller than 2% of the dataset cannot form a cluster and are considered as outliers
+    :param pca_components: number of components (int) or ratio of the variance (float in ]0.,1.[) to be kept by the
+                            PCA
+    :return:            pandas.Series of the outliers (noise samples) with their distance to the nearest core sample
+                         (the higher, the more isolated), indexed by hash and sorted in decreasing order, or None if no
+                         usable feature value is available
+    """
+    from sklearn.cluster import DBSCAN
+    from sklearn.decomposition import PCA
+    from sklearn.neighbors import NearestNeighbors
+    from sklearn.preprocessing import StandardScaler
+    df = dataset._data
+    if len(df) < 3 or len(fnames := [c for c in df.columns if c not in ["hash", "label", "Index"] + EXE_METADATA]) == 0:
+        return
+    X = df[fnames].apply(pd.to_numeric, errors="coerce")
+    X = X.loc[:, X.notna().any() & (X.nunique() > 1)]  # discard non-numeric and constant features
+    if X.shape[1] == 0:
+        return
+    X = StandardScaler().fit_transform(X.fillna(X.median()).astype(float))
+    if X.shape[1] > 2:
+        n = min(pca_components, *X.shape) if isinstance(pca_components, int) else pca_components
+        X = PCA(n_components=n, svd_solver="full").fit_transform(X)
+    # NB: min_samples is not derived from the number of dimensions as, when a few directions carry most of the variance
+    #      (e.g. well-separated clusters), the PCA keeps few components and a small group of outliers could then form
+    #      its own cluster
+    k = min(min_samples or min(max(5, int(np.ceil(.02 * len(X)))), max(2, len(X) // 10)), len(X))
+    if eps is None:
+        d = NearestNeighbors(n_neighbors=k).fit(X).kneighbors(X)[0][:, -1]
+        if (d > 0.).any():
+            l = np.log(d[d > 0.])  # zero distances come from duplicates
+            eps = np.exp((m := np.median(l)) + 4 * 1.4826 * np.median(np.abs(l - m)))
+        else:
+            eps = 1.
+    db = DBSCAN(eps=eps, min_samples=k).fit(X)
+    if not (noise := db.labels_ == -1).any():
+        return pd.Series(dtype=float)
+    core = X[db.core_sample_indices_]
+    dist = NearestNeighbors(n_neighbors=1).fit(core).kneighbors(X[noise])[0][:, 0] if len(core) > 0 else \
+           np.full(noise.sum(), np.inf)
+    return pd.Series(dist, index=df['hash'].values[noise]).sort_values(ascending=False)
+
+
 class Scores:
-    def __init__(self, dataset, file_balance_fields=_FILE_BALANCE_FIELDS, similarity_threshold=1., **kw):
+    def __init__(self, dataset, file_balance_fields=_FILE_BALANCE_FIELDS, similarity_threshold=1., dbscan_params=None,
+                 **kw):
         self._ds = dataset
         self._log = dataset.logger
         self.__fbf = file_balance_fields
         self.__st = similarity_threshold
         self.__w = _WEIGHTS
+        # parameters of the outliers detection (see :func:`dbscan_outliers`), i.e. 'eps', 'min_samples' and
+        #  'pca_components' ; they are to be set together as 'eps' is a distance in the PCA-reduced space
+        self.__dbscan = dict(dbscan_params or {})
     
     @save_figure
     def plot(self, **kw):
@@ -84,9 +139,10 @@ class Scores:
     
     @property
     def overall(self):
-        scores = {getattr(self, m): w for m, w in self.__w.items() \
-                  if self._log.debug(f"computing {m}...") or getattr(self, m) is not None}
-        return np.average(list(scores.keys()), weights=list(scores.values()))
+        # NB: pairs, not a dictionary keyed by scores, so that metrics with the same score keep their own weights
+        pairs = [(getattr(self, m), w) for m, w in self.__w.items() \
+                 if self._log.debug(f"computing {m}...") or getattr(self, m) is not None]
+        return np.average([s for s, _ in pairs], weights=[w for _, w in pairs])
     
     @property
     def scores(self):
@@ -137,17 +193,38 @@ class Scores:
     
     @cached_property
     def outliers(self):
-        """ (Specific) Score based on files with suspicious size or modified dates. """
+        """ (Specific) Score based on outliers in the feature space (DBSCAN) and, if files are available, on files with
+             suspicious size or modified dates. """
+        l, scores = len(self._ds), []
         if self._ds._files:
-            l = len(self._ds)
             susp_size  = 1. - (((s := self._ds._data.get("size")) < 1024).sum() + (s > 100 * 1024 * 1024).sum()) / l
             susp_mtime = 1. - (pd.to_datetime(self._ds._data.mtime, errors="coerce").dt.year < 2000).sum() / l
-            return np.average([susp_size, susp_mtime])
+            scores.extend([susp_size, susp_mtime])
+        if (o := self.dbscan_outliers) is not None:
+            scores.append(1. - len(o) / l)
         else:
-            # https://github.com/packing-box/experiments-quality-datasets/blob/main/Final/dbscan_pca.py
-            # each outlier weights more as it is a rare occurence and leaving it at 1. won't really have any impact
-            warn_once(self._log, "need to use DBSCAN, hence requiring files")
-            return 1.
+            warn_once(self._log, "cannot detect outliers with DBSCAN as no feature value is available")
+        return np.average(scores) if len(scores) > 0 else 1.
+    
+    @cached_property
+    def dbscan_outliers(self):
+        """ Outliers in the feature space (see :func:`dbscan_outliers`). """
+        return dbscan_outliers(self._ds, **self.__dbscan)
+    
+    @cached_property
+    def outlier_samples(self):
+        """ Hashes of the outlier samples, from the most to the least suspicious ; files with suspicious size or
+             modified date (if files are available) come first, then outliers in the feature space by decreasing
+             distance to the nearest core sample. """
+        hashes = []
+        if self._ds._files:
+            df = self._ds._data
+            susp = (df['size'] < 1024) | (df['size'] > 100 * 1024 * 1024) | \
+                   (pd.to_datetime(df['mtime'], errors="coerce").dt.year < 2000)
+            hashes.extend(df.loc[susp, 'hash'])
+        if (o := self.dbscan_outliers) is not None:
+            hashes.extend(h for h in o.index if h not in hashes)
+        return hashes
     
     @cached_property
     def portability(self):
