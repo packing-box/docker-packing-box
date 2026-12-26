@@ -13,6 +13,9 @@ def get_context(context_manager, **kwargs):
     context_manager : str
         One of 'none', 'messages', 'kv_cache', 'llama_state' (see :class:`~.LLMBinaryClassifier`'s 'context_manager'
          parameter) ; 'messages' gives a :class:`ConversationContext`, growing with every prediction.
+
+    Keyword arguments: 'backend' (the :class:`~.backend.LLM`), 'prefix' (the fixed start of the full prompt, i.e. before
+     the sample), 'head' (the template's part before the sample) and 'logger'.
     """
     c = {'none': NullContext, 'messages': ConversationContext, 'kv_cache': KVCacheContext,
          'llama_state': LlamaStateContext}
@@ -34,7 +37,7 @@ class BaseContext:
         Logger to report context lifecycle events (cache setup, ...).
     """
     def __init__(self, logger=None, prefix=None, **kwargs):
-        self.logger = logger or logging.getLogger()
+        self.logger = logger or logging.getLogger("llm")
         self._messages = []
     
     def restore(self, *args, **kwargs):
@@ -51,6 +54,19 @@ class BaseContext:
                 return "".join(f"{role.capitalize()}: {content}\n" for role, content in self.messages)
         raise ValueError("unknown messages format (should be either list of strings or list of tuples (role, content)")
     
+    def trim(self, count, budget):
+        """ Called before every per-sample inference to keep the full prompt within the context window ; no-op unless
+             the context grows a history.
+        
+        :param count:  function returning the number of tokens of the full prompt
+        :param budget: maximum number of tokens of the full prompt
+        """
+        pass
+    
+    def turn(self, body):
+        """ The user's message for a sample's prompt body ; the whole body unless the context grows a history. """
+        return body
+    
     def update(self, *args, **kwargs):
         pass
     
@@ -61,8 +77,10 @@ class BaseContext:
 
 class NullContext(BaseContext):
     """ No state kept from one sample to another ; every prompt is self-contained, i.e. built from the template alone,
-         which may still provide the same few-shot examples at each classification. """
-    pass
+         which may still provide the same few-shot examples at each classification, and evaluated from scratch. """
+    def restore(self, llm):
+        """ Called before every per-sample inference to discard what the previous one evaluated. """
+        llm.model.reset()
 
 
 class MessageContext(BaseContext):
@@ -74,26 +92,54 @@ class MessageContext(BaseContext):
 
 class ConversationContext(MessageContext):
     """ Grow the message history with every prediction, turning the per-sample calls into a single, ever-growing
-         conversation (context_manager='messages' ; see :func:`get_context`). """
+         conversation (context_manager='messages' ; see :func:`get_context`). Its first turn holds the whole prompt
+         (instructions, schema, examples and sample) and the next ones only the part about their sample, i.e. from
+         the last paragraph of the template before the sample (e.g. "Sample:"). When the conversation no longer fits in
+         the context window, its oldest turns but the first one are dropped.
+    
+    :param head: the template's part before the sample
+    """
+    def __init__(self, head="", **kwargs):
+        super().__init__(**kwargs)
+        self.__head = head or ""
+        i = self.__head.rfind("\n\n")
+        self.__cut = i + 2 if i >= 0 else len(self.__head)
+    
+    def trim(self, count, budget):
+        """ Once the full prompt exceeds the budget, drop the oldest turns but the first one (holding the instructions)
+             until it takes at most half of it, so that the history (whose evaluation gets invalidated by each trimming)
+             is trimmed once in a while rather than at every sample. """
+        if len(self._messages) <= 2 or count() <= budget:
+            return
+        n = len(self._messages)
+        while len(self._messages) > 2 and count() > budget // 2:
+            del self._messages[2:4]  # one (user, assistant) turn
+        self.logger.debug(f"Conversation exceeding {budget} tokens ; dropped its {(n - len(self._messages)) // 2} "
+                          f"oldest turns after the first one, {len(self._messages) // 2} left")
+    
+    def turn(self, body):
+        """ The user's message for a sample's prompt body: the whole body for the first turn, then only the part about
+             the sample. """
+        if len(self._messages) == 0 or not self.__head or not body.startswith(self.__head):
+            return body
+        return body[self.__cut:]
+    
     def update(self, user, assistant):
-        """ Record a completed (user, assistant) turn ; no-op unless the context grows a history. """
-        self._messages.append(("user", user))
-        self._messages.append(("assistant", assistant))
+        """ Record a completed (user, assistant) turn, 'user' being the sample's prompt body. """
+        self._messages.extend([("user", self.turn(user)), ("assistant", assistant)])
 
 
 class KVCacheContext(MessageContext):
-    """ Rely on llama.cpp's own longest-common-prefix KV cache (``llama_cpp.LlamaRAMCache``) to avoid reprocessing
-         the shared prompt prefix (system prompt, schema, few-shot examples) at every call. That prefix is still part
-         of every per-sample prompt, as rendered from the template ; only its evaluation gets cached, which is where
-         the speedup comes from, the same prefix recurring across samples.
+    """ Rely on the KV cache that llama.cpp keeps from the previous call: the longest prefix shared by the previous
+         and the new prompt (i.e. the system prompt, schema and few-shot examples, all but the sample) is not evaluated
+         again, both for completions and for next-token logits (see :meth:`~.backend.LLM.next_token_logits`). That
+         prefix is still part of every per-sample prompt, as rendered from the template ; only its evaluation is
+         reused, which is where the speedup comes from, the same prefix recurring across samples.
     
-    :param capacity_bytes : maximum size of the in-memory KV cache (default=2 << 30 (2 GiB))
+    NB: llama-cpp-python's ``LlamaRAMCache`` is not used, as it would only add a copy of the state after every call,
+         the previous prompt being already the best prefix to reuse.
     """
-    def __init__(self, capacity_bytes=2 << 30, backend=None, **kwargs):
-        from llama_cpp import LlamaRAMCache
-        super().__init__(**kwargs)
-        backend.model.set_cache(LlamaRAMCache(capacity_bytes=capacity_bytes))
-        self.logger.debug(f"Enabled llama.cpp KV cache ({capacity_bytes} bytes)")
+    pass
 
 
 class LlamaStateContext(MessageContext):
@@ -116,7 +162,9 @@ class LlamaStateContext(MessageContext):
         if prefix := (prefix or self.render()):
             model = backend.model
             model.reset()
-            model.eval(model.tokenize(prefix.encode("utf-8")))
+            # tokenized as the per-sample prompts are, otherwise special tokens (i.e. chat template markers) would not
+            #  match and the primed state would never be reused
+            model.eval(backend.tokenize(prefix))
             self.__state = model.save_state()
             self.logger.debug(f"Primed llama.cpp KV cache state for a {model.n_tokens}-token prefix")
     

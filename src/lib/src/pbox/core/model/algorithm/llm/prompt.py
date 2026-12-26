@@ -9,7 +9,7 @@ _DEFAULT_PROMPT_DIR = Path(__file__).parent / "prompts"
 _NO  = re.compile(r"\b(n|no|not[-_\s]packed|unpacked|false|0)\b", re.I)
 _PROMPT_TEMPLATES_CACHE = {}
 _YES = re.compile(r"\b(y|yes|packed|true|1)\b", re.I)
-_SAMPLE_MARKER = "\x00SAMPLE\x00"
+SAMPLE_MARKER = "\x00SAMPLE\x00"
 
 
 class Prompt:
@@ -44,7 +44,7 @@ class Prompt:
             src = self.path.read_text(encoding="utf-8")
             if "sample" not in (v := meta.find_undeclared_variables(env.parse(src))):
                 raise ValueError(f"Bad prompt template '{self.path}' ; it must contain the '{{{{ sample }}}}' "
-                                 "placeholder")
+                                  "placeholder")
             t = _PROMPT_TEMPLATES_CACHE[str(self.path)] = (env.from_string(src), frozenset(v))
             return t
     
@@ -64,8 +64,8 @@ class Prompt:
     
     @property
     def prefix(self):
-        """ Static part of the rendered prompt, preceding the sample (i.e. for priming a KV cache). """
-        return self.build(_SAMPLE_MARKER).split(_SAMPLE_MARKER, 1)[0]
+        """ Static part of the rendered template, preceding the sample. """
+        return self.build(SAMPLE_MARKER).split(SAMPLE_MARKER, 1)[0]
     
     @property
     def template(self):

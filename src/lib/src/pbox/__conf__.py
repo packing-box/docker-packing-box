@@ -35,6 +35,7 @@ bi.set_exception = set_exception
 _it = lambda s, v: positive_int(v)
 _it.__name__ = "positive integer"
 _np = lambda s, v: Path(str(v), create=True, expand=True).absolute()
+_pt = lambda s, v: Path(str(v), expand=True).absolute()
 _st = lambda s, v: str(v)
 _ws = lambda s, v: Path(s['workspace'].joinpath(v), create=True, expand=True).absolute()
 
@@ -97,6 +98,13 @@ def _rp(s, v):
 _rp.__name__ = "path"
 
 
+def _qt(s, v):
+    if (v := str(v).upper()) not in LLM_QUANTIZATIONS:
+        raise ValueError(f"bad quantization type '{v}' ; shall be one of: {'|'.join(LLM_QUANTIZATIONS)}")
+    return v
+_qt.__name__ = "quantization type"
+
+
 def _sty(s, v):
     import matplotlib.pyplot as plt
     if v not in (l := plt.style.available + ["default"]):
@@ -145,7 +153,7 @@ bi.config = Config("packing-box",
     {
         'main': {
             'workspace':     (PBOX_HOME, "PATH", "path to the workspace", _np, ["experiment"]),
-            'experiments':   ("/mnt/share/experiments", "PATH", "path to the experiments folder", _np),
+            'experiments':   ("/mnt/packing-box/experiments", "PATH", "path to the experiments folder", _np),
             'backup_copies': ("3", "COPIES", "keep N backups of datasets ; for commands that trigger backups", _it),
             'exec_timeout':  ("20", "SECONDS", "execution timeout of items (detectors, packers, ...)", _it),
             'number_jobs':   ("6", "JOBS", "number of jobs to be run in parallel for model training", _nj),
@@ -192,7 +200,11 @@ bi.config = Config("packing-box",
               'unpackers']},
         'llm': {
             'float_precision':    ("5", "DECIMALS", "number of decimals for float feature values", _it),
+            'llama_cpp':          ("~/.opt/llama.cpp", "PATH", "path to llama.cpp's sources, for converting LLMs to GGUF",
+                                   _pt),
+            'llama_verbose':      ("false", "BOOL", "display llama.cpp's messages (model loading, grammar, ...)", _bl),
             'llm_cache':          ("~/.cache/pbox-llm", "PATH", "cache folder for downloaded LLMs", _np),
+            'llm_quantization':   ("Q4_K_M", "TYPE", "quantization type of the LLMs converted to GGUF", _qt),
             'max_output_tokens':  ("64", "TOKENS", "maximum number of tokens to generate", _it),
             'nbr_context_tokens': ("2048", "TOKENS", "number of tokens in the context for generation", _it),
             'nbr_threads':        ("6", "THREADS", "number of CPU threads for inference", _nj),

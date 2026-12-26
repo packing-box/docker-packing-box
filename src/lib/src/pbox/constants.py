@@ -222,6 +222,10 @@ bi.LABELS = {
     'Enigma Virtual Box': "Enigma VBox",
     'Eronana Packer':     "Eronana",
 }
+# quantization types for converting LLMs to GGUF ; those requiring an importance matrix (IQ1_*, IQ2_*) are excluded
+bi.LLM_QUANTIZATIONS = ("F32", "F16", "BF16", "Q8_0", "Q6_K", "Q5_K_M", "Q5_K_S", "Q5_1", "Q5_0", "Q4_K_M", "Q4_K_S",
+                        "Q4_1", "Q4_0", "Q3_K_L", "Q3_K_M", "Q3_K_S", "Q2_K", "IQ4_NL", "IQ4_XS", "IQ3_M", "IQ3_S",
+                        "IQ3_XS", "IQ3_XXS")
 bi.MARKERS = "v^<>.+x*ospxhd123"
 # metric format function: p=precision, m=multiplier, s=symbol
 _mformat = lambda p=3, m=1, s=None: lambda x: "-" if x == "-" else ("{:.%df}{}" % p).format(m * x, s or "")

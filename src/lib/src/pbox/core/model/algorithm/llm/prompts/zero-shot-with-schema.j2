@@ -1,8 +1,12 @@
-You are an executable packing binary classifier.
+You are an expert in executable packing detection. Classify the sample below as packed or not packed, based on its features.
 
 {{ schema }}
+
+Hints: entropy is measured in bits per byte, from 0 (constant data, e.g. zero padding) to 8 (random-looking data, e.g. compressed or encrypted). Packed executables typically show a high entropy (above 7) in the section holding the entry point, code sections that are empty on disk (entropy 0) because the unpacking stub only fills them at runtime, and an entry point outside the regular code sections.
+
+Answer with a single character: Y if the sample is packed, N if it is not packed, ? only if its features allow no decision at all.
 
 Sample:
 {{ sample }}
 
-Answer Y if the sample is packed, N if it is not packed, ? otherwise.
+Label:
