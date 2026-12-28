@@ -230,5 +230,8 @@ RUN rm -rf $HOME/.local/lib/python3.*/site-packages/unicorn* \
 # ----------------------------------------------------------------------------------------------------------------------
 RUN find $UOPT/bin -type f -exec chmod +x {} \;
 ENV UOPT=$UOPT
+# set PATH here as in .bashrc (same folders, same order), as this is only read by interactive shells: a program started
+#  directly (e.g. as an entrypoint) shall also find the wrappers from ~/.opt/bin before the homonymous tools of the venv
+ENV PATH="$UOPT/bin:$UOPT/utils:$UOPT/tools:$HOME/.gem/bin:$HOME/.cargo/bin:$HOME/go/bin:$HOME/.dotnet/tools:$PATH"
 ENTRYPOINT $UOPT/tools/startup
 WORKDIR /mnt/packing-box
