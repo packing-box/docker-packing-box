@@ -1,4 +1,7 @@
 # -*- coding: UTF-8 -*-
+import os
+
+
 __all__ = ["Detector"]
 
 __initialized = False
@@ -148,23 +151,43 @@ def __init():
                     exe.len = dslen
                 return exe, label, actual_label
         
+        def test(self, *files, **kwargs):
+            """ Tests the given item on some executable files (by default, the built-in set of test samples), yielding for
+                 each of them True (working), False (detector failed or label not the expected one) or None (not tested,
+                 i.e. because of an unsupported format). """
+            if not files and not kwargs.get('file'):
+                l = [os.path.realpath(os.path.expanduser(f)) for fmt in self._formats_exp for f in TEST_FILES.get(fmt, [])]
+                kwargs['file'] = [f for f in dict.fromkeys(l) if os.path.isfile(f)]
+            return self._test_file(*files, **kwargs)
+        
         @file_or_folder_or_dataset
-        def test(self, executable, **kwargs):
-            """ Tests the given item on some executable files. """
-            label, multiclass = kwargs.get('label'), kwargs.get('multiclass', True)
-            l = self.logger
-            self._test(kwargs.get('silent', False))
+        def _test_file(self, executable, **kwargs):
+            """ Tests the given item on a single executable file. """
+            label, l = kwargs.get('label'), self.logger
+            # a detector that only outputs whether the executable is packed cannot be tested in multiclass
+            kwargs['multiclass'] = multiclass = kwargs.get('multiclass', True) and getattr(self, "multiclass", True)
+            if not self._test(kwargs.get('silent', False)):
+                return
             try:
                 label2 = list(self.detect(executable, **kwargs))[0][1]
-            except TypeError:  # NoneType ; when executable has a format not supported by the detector being tested
+            except (IndexError, TypeError):  # when executable has a format not supported by the detector being tested
                 if not kwargs.get('verbose', False):
                     l.warning(f"'{executable}' has a format not supported by {self.cname}")
                 return
-            msg = (f"{executable} is not packed" if label2 == NOT_PACKED else f"{executable} is packed with {label2}") \
-                  if multiclass else f"{executable} is {['not ', ''][label2]}packed"
-            if label != NOT_LABELLED:
-                msg += f" ({'not packed' if label in ['', True] else 'packed' if label is True else label})"
-            (l.warning if label == NOT_LABELLED else [l.failure, l.success][label == label2])(msg)
+            # a failure results in NOT_LABELLED, hence it shall be distinguished from a detector that could not decide
+            if self._failed:
+                l.failure(f"{self.cname} failed on {executable}")
+                return False
+            if not multiclass:
+                label = bin_label(str(label))
+            _descr = lambda x: ("packed with %s" if multiclass and x not in [NOT_LABELLED, NOT_PACKED] else "%s") % \
+                               READABLE_LABELS(x, not multiclass)
+            msg = f"{executable} is {_descr(label2)}"
+            if label in [None, NOT_LABELLED, bin_label(NOT_LABELLED)]:  # no expected label
+                (l.warning if label2 in [NOT_LABELLED, bin_label(NOT_LABELLED)] else l.success)(msg)
+                return True
+            (l.success if label == label2 else l.failure)(f"{msg} (expected: {_descr(label)})")
+            return label == label2
     # ensure it initializes only once (otherwise, this loops forever)
     if not __initialized:
         __initialized = True

@@ -35,6 +35,7 @@ def _init_base():
             self._formats_exp = expand_formats(*self.formats)
             self._bad = False
             self._error = None
+            self._failed = False  # set when the last run failed (i.e. command not found or bad exit code)
             self._params = {}
             self.__cwd = None
             self.__init = False
@@ -159,7 +160,7 @@ def _init_base():
         
         def run(self, executable, **kwargs):
             """ Customizable method for shaping the command line to run the item on an input executable. """
-            retval = self.name
+            retval, self._failed = self.name, False
             use_output = False
             verb = kwargs.get('verbose', False) and getattr(self, "verbose", False)
             bmark, binary, weak = kwargs.get('benchmark', False), kwargs.get('binary', False), kwargs.get('weak', False)
@@ -241,6 +242,7 @@ def _init_base():
                             attempt = attempt.replace(" -v", "")
                         attempts.remove(attempt if param is None else (attempt, param))
                         if len(attempts) == 0:
+                            self._failed = True
                             return NOT_LABELLED
                     else:
                         if param:

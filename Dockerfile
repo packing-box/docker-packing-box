@@ -200,9 +200,10 @@ COPY --chown=$USER $FILES/analyzers/* /tmp/analyzers/
 RUN find /tmp/analyzers -type f -executable -exec mv {} $UOPT/bin/ \; \
  && $PBOX -v setup analyzer 2>&1 | tee $UOPT/logs/setup-analyzer.log
 # install detectors (including wrapper scripts)
+# note: the .yar file shall remain in /tmp/detectors as PyPeid's setup copies it from there
 COPY --chown=$USER $FILES/detectors/* /tmp/detectors/
 RUN find /tmp/detectors -type f -executable -exec mv {} $UOPT/bin/ \; \
- && find /tmp/detectors -type f -regextype posix-extended -regex ".*\.(json|txt|yar)$" -exec mv {} $UOPT/detectors/ \; \
+ && find /tmp/detectors -type f -regextype posix-extended -regex ".*\.(json|txt)$" -exec mv {} $UOPT/detectors/ \; \
  && $PBOX -v setup detector 2>&1 | tee $UOPT/logs/setup-detector.log
 # install packers
 COPY --chown=$USER $FILES/packers/* /tmp/packers/

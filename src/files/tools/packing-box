@@ -5,7 +5,7 @@ from tinyscript import *
 
 
 __script__      = "Packing-Box administration tool"
-__version__     = "1.3.2"
+__version__     = "1.4.0"
 __doc__         = """
 This utility aims to facilitate detectors|packers|unpackers' setup|test according to the related YAML data file.
 """
@@ -146,20 +146,27 @@ if __name__ == '__main__':
                 reg = globals()[cls].registry
                 selected = list(map(lambda x: x.lower(), getattr(args, args.type))) or [x.name for x in reg \
                                                                                         if x.is_enabled]
+                bad = []
                 for item in reg:
                     if item.name in selected:
-                        if item.name in selected:
-                            selected.remove(item.name)
+                        selected.remove(item.name)
                         try:
                             r = getattr(item, args.command)(**vars(args))
                         except Exception as e:
                             logger.critical("%s %s failed: %s" % (cls, args.command, item.__class__.__name__))
                             if args.verbose:
                                 logger.exception(e)
+                            bad.append(item.name)
                             continue
                         if ts.is_generator(r):
-                            for i in r:
-                                pass
+                            r = list(r)
+                            # for a test, no result means that nothing could be tested
+                            if len(r) == 0 or any(x is False for x in r):
+                                bad.append(item.name)
                 for name in selected:
                     logger.warning("'%s' not found" % name)
+                # let the caller (e.g. a Dockerfile or a script) know that some items do not work
+                if args.command == "test" and len(bad + selected) > 0:
+                    logger.error("Failed: %s" % ", ".join(bad + selected))
+                    sys.exit(1)
 
