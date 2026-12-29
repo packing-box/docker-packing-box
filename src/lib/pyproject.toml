@@ -51,8 +51,9 @@ dependencies = [
   "malsearch>=0.2.1",
 #  "macholibre@git+https://github.com/aaronst/macholibre.git",
 #  "matplotlib<3.8",  # see: https://github.com/matplotlib/matplotlib/issues/27289
-  "numpy<2",  # required until pandas>=2 gets compatible with numpy>=2
-  "pandas>=2",
+  "numpy>=1.26",
+  "numpy>=2.3.2; python_version >= '3.14'",  # former versions corrupt arrays on Python 3.14 (e.g. p in "-p * np.log2(p)")
+  "pandas>=2.2.2,<3",  # 2.2.2 is the first version compatible with numpy>=2 ; pandas 3 not tested yet
   "pefile",
   "peid>=2.0.0",
   "pydantic",

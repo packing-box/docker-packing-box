@@ -15,7 +15,7 @@ def parse(output, **kwargs):
     r = []
     for d in output.get('detects', []):
         for v in d.get('values', []):
-            if v['type'] == "Packer":
+            if v['type'] in ["Packer", "Protector", "Cryptor"]:
                 n = v['name']
                 if vs := v.get('version'):
                     n += " " + vs

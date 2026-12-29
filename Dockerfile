@@ -11,7 +11,7 @@ ARG UBIN=$HOME/.local/bin \
     FILES=src/files \
     VENV=$UOPT/venv
 # start creating the box
-FROM ubuntu:latest AS base
+FROM ubuntu:26.04 AS base
 LABEL org.opencontainers.image.authors="alexandre.dhondt@gmail.com"  \
       org.opencontainers.image.created="Feb 5, 2021" \
       org.opencontainers.image.licenses="GPL-3.0" \
@@ -118,7 +118,7 @@ USER $USER
 RUN curl -LsSf https://astral.sh/uv/install.sh | sh
 ENV PATH="$VENV/bin:$HOME/.local/bin:$PATH"
 # setup a virtual environment for the Python packages
-RUN uv venv $VENV
+RUN uv venv $VENV --python 3.14
 ENV VIRTUAL_ENV=$VENV
 # install former versions of Python for backward compatibility of some tools
 RUN uv python install 3.12 3.13 \
