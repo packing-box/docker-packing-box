@@ -256,6 +256,32 @@ class Dataset(Entity):
             else:
                 setattr(self, "_" + n, {})
     
+    def _match_features(self):
+        """ Make the features of a FilelessDataset match the feature columns of its data (features.json may be empty or
+             incomplete, e.g. if saved by a former version of Dataset.convert).
+        
+        :return: whether the features were changed (only in memory ; see Dataset.fix for saving them)
+        """
+        l, old = self.logger, getattr(self, "_features", {})
+        fnames = [c for c in self._data.columns if c not in ["hash"] + EXE_METADATA + ["label", "Index"]]
+        if set(fnames) == set(old) and all(old.values()):
+            return False
+        Features()  # lazily populate Features.registry at first instantiation
+        registry, unknown = Features.descriptions, []
+        self._features = {}
+        for n in sorted(fnames):
+            if (d := old.get(n) or registry.get(n)) is None:
+                unknown.append(n)
+            self._features[n] = d or n
+        if len(added := [n for n in fnames if n not in old]) > 0:
+            l.info(f"Reconstructed {len(added)} feature(s) from data.csv")
+        if len(removed := [n for n in old if n not in self._features]) > 0:
+            l.info(f"Removed {len(removed)} feature(s) not in data.csv:\n- " + "\n- ".join(sorted(removed)))
+        if len(unknown) > 0:
+            l.warning(f"{len(unknown)} feature(s) not in the registry, hence without description:\n- " + \
+                      "\n- ".join(unknown))
+        return True
+    
     def _purge(self, backup_only=False, **kw):
         """ Purge the current dataset, including its backups. """
         if not backup_only:
@@ -525,27 +551,8 @@ class Dataset(Entity):
         l, labels = self.logger, Dataset.labels_from_file(labels)
         l.debug("dropping duplicates...")
         self._data = self._data.drop_duplicates()
-        # case of FilelessDataset ; make features.json match the feature columns of data.csv (it may be empty or
-        #  incomplete, e.g. if saved by a former version of Dataset.convert)
-        if not self._files:
-            old = getattr(self, "_features", {})
-            fnames = [c for c in self._data.columns if c not in ["hash"] + EXE_METADATA + ["label", "Index"]]
-            Features()  # lazily populate Features.registry at first instantiation
-            registry, unknown = Features.descriptions, []
-            self._features = {}
-            for n in sorted(fnames):
-                if (d := old.get(n) or registry.get(n)) is None:
-                    unknown.append(n)
-                self._features[n] = d or n
-            if len(added := [n for n in fnames if n not in old]) > 0:
-                l.info(f"Reconstructed {len(added)} feature(s) from data.csv")
-            if len(removed := [n for n in old if n not in self._features]) > 0:
-                l.info(f"Removed {len(removed)} feature(s) not in data.csv:\n- " + "\n- ".join(sorted(removed)))
-            if len(unknown) > 0:
-                l.warning(f"{len(unknown)} feature(s) not in the registry, hence without description:\n- " + \
-                          "\n- ".join(unknown))
-            if len(added) + len(removed) > 0:
-                self.__change = True
+        if not self._files and self._match_features():
+            self.__change = True
         if self._files:
             for exe in self.files.listdir(is_exe):
                 if (h := exe.basename) not in self._data.hash.values:
