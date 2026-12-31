@@ -33,9 +33,10 @@ if __name__ == '__main__':
     # plot
     # remove
     select = sparsers.add_parser("select", help="select alterations from a target set")
-    select.add_argument("destination", type=conf_does_not_exist,
-                        help="destination YAML file with the selected alterations")
-    add_argument(select, "alterations-set", "exeformat", "query")
+    add_argument(select, "alterations-set", "exeformat")
+    select.add_argument("-o", "--output", type=conf_does_not_exist,
+                        help="output YAML file with the selected alterations")
+    add_argument(select, "query")
     add_argument(sparsers.add_parser("show", help="show statistics about the target set"), "alterations-set")
     # update
     initialize(noargs_action="usage")

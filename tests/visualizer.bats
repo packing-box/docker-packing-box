@@ -13,7 +13,7 @@ load ./.init.sh
 }
 
 @test "dummy test" {
-  run ls -lah "$SAMPLES_DIR"
+  run ls -lahR "$SAMPLES_DIR"
   assert_output --partial "calc"
 }
 

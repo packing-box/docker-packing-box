@@ -75,10 +75,17 @@ class WekaClassifier(Classifier):
         kwargs = {(f"-{k}" if not k.startswith("-") else k): v for k, v in kwargs.items()}
         super(WekaClassifier, self).__init__(name=self._weka_base, ckargs=kwargs)
     
+    # NB: sklearn's Pipeline requires the next two methods, normally provided by BaseEstimator, for checking its last step
+    def __sklearn_is_fitted__(self):
+        return hasattr(self, "labels")
+    
+    def __sklearn_tags__(self):
+        from sklearn.utils import ClassifierTags, Tags, TargetTags
+        return Tags(estimator_type="classifier", target_tags=TargetTags(required=True), classifier_tags=ClassifierTags())
+    
     @functools.lru_cache
     def _predict(self, arff):
-        # sklearn's check_is_fitted(...) cannot be used here as it requires __sklearn_tags__ (i.e. a BaseEstimator)
-        if not hasattr(self, "labels"):
+        if not self.__sklearn_is_fitted__():
             from sklearn.exceptions import NotFittedError
             raise NotFittedError(f"This {self.__class__.__name__} instance is not fitted yet")
         pred, proba = [], []
