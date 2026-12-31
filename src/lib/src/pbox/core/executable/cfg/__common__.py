@@ -59,11 +59,11 @@ class CFG(GetItemMixin, ResetCachedPropertiesMixin):
     logger = logging.getLogger("executable.cfg")
     
     def __init__(self, target, engine=None, **kw):
-        self.__target = target
+        self.__target, self.__graph = target, None
         try:
             self.__project = angr.Project(str(self.__target), load_options={'auto_load_libs': False},
                                           engine=self.engines[engine or config['angr_engine']])
-            self.model = self.__project.kb.cfgs.new_model(f"{self.__target}")
+            self.__new_model()
         except Exception as e:
             self.__project = self.model = None
             self.logger.exception(e)
@@ -71,16 +71,28 @@ class CFG(GetItemMixin, ResetCachedPropertiesMixin):
     def __filter(self, d):
         return d.get(self.__target.format, {}) or d.get(self.__target.group, {})
     
+    def __new_model(self, algorithm=None):
+        self.model = self.__project.kb.cfgs.new_model(f"{self.__target}")
+        # CFGEmulated identifies a block by its address AND its context ; since angr stores its graphs in a structure of
+        #  its own, the model shall be told so before its first node is added, otherwise every node is rejected
+        if hasattr(self.model, "addr_type"):
+            self.model.addr_type = ["int", "block_id"][(algorithm or config['extract_algorithm']) == "Emulated"]
+        # the nodes shall stay in memory: angr moves them to the disk past a given number, which fails with those of
+        #  CFGEmulated that have no size and loses what is stored in the nodes here (loop cut information, depth, ...)
+        if hasattr(self.model.graph, "cache_limit"):
+            self.model.graph.cache_limit = None
+    
     def _compute(self, algorithm=None, timeout=None, **kw):
         l = self.__class__.logger
         if self.__project is None:
             l.error(f"{self.__target}: CFG project not created")
             return
         from time import perf_counter
-        t = perf_counter()
+        t, algorithm = perf_counter(), (algorithm or config['extract_algorithm']).capitalize()
+        self.__new_model(algorithm)
         try:
             with Capture() as c, Timeout(timeout or config['extract_timeout'], stop=True) as to:
-                getattr(self.__project.analyses, f"CFG{algorithm or config['extract_algorithm']}") \
+                getattr(self.__project.analyses, f"CFG{algorithm}") \
                     (fail_fast=False, resolve_indirect_jumps=True, normalize=True, model=self.model)
         except TimeoutError:
             l.warning(f"{self.__target}: Timeout reached when extracting CFG")
@@ -99,9 +111,14 @@ class CFG(GetItemMixin, ResetCachedPropertiesMixin):
                                             else node.block.bytes
                     except KeyError:
                         pass
-            self.model.graph.root_node = self.root_node = self.model.get_any_node(self.model.project.entry) or \
-                                                          next(_ for _ in self.model.nodes())
-            self.model.graph._acyclic = False
+            # angr's graph only mimics the interface of networkx, hence the conversion to a real networkx graph (holding the
+            #  same nodes), which has the add-ons defined in graph.py
+            g = self.model.graph
+            self.__graph = g.to_networkx() if hasattr(g, "to_networkx") else g
+            self.root_node = self.model.get_any_node(self.model.project.entry) or \
+                             next((_ for _ in self.model.nodes()), None)
+            for graph in {id(g): g, id(self.__graph): self.__graph}.values():
+                graph.root_node, graph._acyclic = self.root_node, False
     
     def indirect_jumps(self):
         for m, o in self.iterinsns():
@@ -110,7 +127,8 @@ class CFG(GetItemMixin, ResetCachedPropertiesMixin):
     
     def iternodes(self, root_node=None, exclude=_DEFAULT_EXCLUDE):
         """ Iterate over nodes downwards from the provided root_node. """
-        queue, visited = [root_node or self.graph.root_node], set()
+        root_node = root_node or self.graph.root_node
+        queue, visited = [] if root_node is None else [root_node], set()
         while queue:
             node = queue.pop(0)
             sig = node.signature
@@ -139,7 +157,8 @@ class CFG(GetItemMixin, ResetCachedPropertiesMixin):
     
     @staticmethod
     def to_acyclic(graph, root_node=None):
-        agraph, visited, stack = graph.__class__(), set(), [(None, root_node or graph.root_node)]
+        root_node = root_node or graph.root_node
+        agraph, visited, stack = graph.__class__(), set(), [] if root_node is None else [(None, root_node)]
         while stack:
             predecessor, node = stack.pop()
             if node in visited:
@@ -162,7 +181,7 @@ class CFG(GetItemMixin, ResetCachedPropertiesMixin):
                     agraph.add_edge(node, successor)
                     stack.append((node, successor))
         agraph._acyclic = True
-        agraph.root_node = root_node or graph.root_node
+        agraph.root_node = root_node
         return agraph
     
     @property
@@ -175,12 +194,12 @@ class CFG(GetItemMixin, ResetCachedPropertiesMixin):
     
     @property
     def graph(self):
-        """ Compute and return the CFG. """
-        try:
-            next(_ for _ in self.model.graph.nodes())
-        except (AttributeError, StopIteration):
+        """ Compute and return the CFG (as a networkx graph). """
+        if self.__graph is None:
             self._compute()
-        return self.model.graph
+        if self.__graph is None:
+            raise ValueError(f"{self.__target}: CFG could not be computed")
+        return self.__graph
     
     @property
     def nodes(self):
@@ -228,9 +247,8 @@ class CFG(GetItemMixin, ResetCachedPropertiesMixin):
     
     @cached_property
     def callgraph(self):
-        """ Compte and return the Function Call Graph (FCG). """
-        if not self.model:
-            self._compute()
+        """ Compute and return the Function Call Graph (FCG). """
+        self.graph  # the functions are only known once the CFG is computed
         return self.__project.kb.functions.callgraph
     
     @cached_property

@@ -66,7 +66,6 @@ def iter_nodes(self, exclude=_DEFAULT_EXCLUDE):
     queue, visited = [getattr(self, "root_node", self)], set()
     while queue:
         node = queue.pop(0)
-        print(node)
         if (sig := node.signature) in exclude or sig in visited:
             continue
         yield node
@@ -89,6 +88,7 @@ def number_of_neighbors(self, node=None):
             np += node.irsb[0]
     return ns, np
 ncg.Graph.number_of_neighbors = number_of_neighbors
+ncg.Graph.num_neighbors = number_of_neighbors  # former name, still used in feature definitions
 
 
 @cached_result

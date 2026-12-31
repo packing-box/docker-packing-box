@@ -39,3 +39,26 @@ load ./.init.sh
   assert_output --partial 'entropy'
 }
 
+# see https://github.com/packing-box/docker-packing-box/issues/203
+@test "compute features based on the CFG of /bin/ls" {
+  CONF="$HOME/.packing-box/conf/features.yml"
+  cp "$CONF" "$CONF.bak"
+  cat >> "$CONF" <<'EOF'
+
+test_cfg_nodes:
+  description: Number of nodes of the CFG
+  result:
+    All: len(list(binary['cfg']['acyclic_graph']['nodes']))
+
+test_cfg_average_out_degree:
+  description: Average out-degree of the nodes of the CFG
+  result:
+    All: sum(binary['cfg']['acyclic_graph']['num_neighbors'](node)[0] for node in binary['cfg']['acyclic_graph']['nodes']) / test_cfg_nodes
+EOF
+  run feature compute /bin/ls
+  mv -f "$CONF.bak" "$CONF"
+  assert_output --regexp 'test_cfg_nodes: +[1-9]'
+  assert_output --regexp 'test_cfg_average_out_degree: +[0-9]+\.[0-9]'
+  refute_output --partial 'Bad expression'
+}
+
