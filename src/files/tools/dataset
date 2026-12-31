@@ -32,8 +32,8 @@ __examples__    = [
     "make my-dataset -f PE,ELF -n 2000",
     "merge my-dataset dataset-to-be-merged",
     "plot characteristic my-dataset label --perplexity 50",
-    "plot features my-dataset byte_0_after_ep byte_1_after_ep",
-    "plot features my-dataset number_resources --format png",
+    "plot features-bar my-dataset byte_0_after_ep byte_1_after_ep",
+    "plot features-bar my-dataset number_resources --format png",
     "plot labels my-dataset",
     "preprocess my-dataset --preprocessor Std",
     "purge all",
@@ -171,7 +171,7 @@ if __name__ == '__main__':
     add_argument(plot_igbar, "dsname", "feature", "multiclass", "max-features", "title",
                  max_feats_with="highest information gain")
     figure_options(plot_igbar)
-    plot_igheat = pcmds.add_parser("infogain-compare", help="compare information gain difference between this dataset "
+    plot_igheat = pcmds.add_parser("infogain-heatmap", help="compare information gain difference between this dataset "
                                                             "and others")
     add_argument(plot_igheat, "dsname", "feature", "aggregate", "datasets", "multiclass", "max-features", "title",
                  max_feats_with="highest information gain")

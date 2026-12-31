@@ -17,7 +17,7 @@ load ./.init.sh
 
 # ✓ select
 @test "select and display alterations from the default alterations.yaml" {
-  run alteration select --format PE -q 'keep == "True"'
+  run alteration select --format PE -q 'apply == "True"'
   assert_output --partial 'description'
   assert_output --partial 'result'
 }

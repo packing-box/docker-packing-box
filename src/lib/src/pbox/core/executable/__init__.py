@@ -555,7 +555,8 @@ class Executable(Path):
     def signature(self):
         from magic import from_file
         try:
-            return _N_SECTIONS.sub("", from_file(str(self)))
+            # NB: libmagic does not follow symbolic links (e.g. /bin/ls, linked to uutils' coreutils since Ubuntu 25.10)
+            return _N_SECTIONS.sub("", from_file(os.path.realpath(str(self))))
         except OSError:
             return
     

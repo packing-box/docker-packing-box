@@ -11,7 +11,8 @@ __description__ = "Display this help message or packer's help"
 
 
 BANNER_ARG   = "item"
-BANNER_FONT  = "starwars"
+# NB: this font needs about 110 columns for "packing-box" ; no banner in a narrower terminal, as it would raise an error
+BANNER_FONT  = "starwars" if shutil.get_terminal_size().columns >= 110 else None
 BANNER_STYLE = {'fgcolor': "lolcat"}
 TEMPLATE  = """
 This Docker image is a ready-to-use platform for making datasets of packed and not packed executables, especially for training machine learning models.

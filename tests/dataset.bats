@@ -130,9 +130,9 @@ load ./.init.sh
   run dataset purge "$TEST_DS1"
   run dataset make "$TEST_DS1" -n 10 -f PE -p upx
   assert_folder_not_empty "$TESTS_DIR/$TEST_XP/datasets/$TEST_DS1/files"
-  ENTROPY="$TESTS_DIR/$TEST_XP/figures/$TEST_DS1/features/entropy.png"
+  ENTROPY="$TESTS_DIR/$TEST_XP/figures/$TEST_DS1/features-bar/entropy.png"
   assert_file_not_exist "${ENTROPY}"
-  run dataset plot features "$TEST_DS1" entropy
+  run dataset plot features-bar "$TEST_DS1" entropy
   assert_file_exist "${ENTROPY}"
 }
 # state:

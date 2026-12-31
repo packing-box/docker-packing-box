@@ -11,7 +11,6 @@ Supervised:
     link:        https://scikit-learn.org/stable/modules/generated/sklearn.ensemble.AdaBoostClassifier.html
     parameters:
       static:
-        algorithm:     SAMME.R
         learning_rate: 1.
         n_estimators:  50
         random_state:  42

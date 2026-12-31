@@ -43,7 +43,7 @@ def render(*elements, **kw):
         def _render_table(t, first=False):
             opt = {'show_header': True, 'show_footer': t.column_footers is not None,
                    'header_style': "bold", 'highlight': True}
-            if t.title is not None:
+            if t.title:
                 opt['title'] = t.title if first else None
                 opt['title_justify'] = "left"
                 opt['title_style'] = Style(bold=True, color="bright_yellow", italic=False)
@@ -64,14 +64,14 @@ def render(*elements, **kw):
             while start < len(cols := table.column_headers):
                 end = (len(cols) if kw.get('force', False) else start) + 1
                 while end <= len(cols):
-                    t = Table([r[start:end] for r in table.data], column_headers=cols[start:end])
+                    t = Table([r[start:end] for r in table.data], column_headers=cols[start:end], title=table.title)
                     if Measurement.get(console, console.options, _render_table(t, first)).maximum >= console.size.width:
                         end -= 1
                         break
                     end += 1
                 if end == start:
                     end += 1  # at least one column per table
-                t = Table([r[start:end] for r in table.data], column_headers=cols[start:end])
+                t = Table([r[start:end] for r in table.data], column_headers=cols[start:end], title=table.title)
                 subtables.append(_render_table(t, first))
                 start, first = end, False
             return subtables

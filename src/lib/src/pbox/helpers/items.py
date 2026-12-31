@@ -338,6 +338,8 @@ class MetaBase(type):
     def _select(self, format="All", names=None, query=None, fields=None, index="name", text=False, split_on=None, **kw):
         """ Select a subset based on a Pandas query and return it as a dictionary. """
         df, all_deps = self._filter(format=format, names=names, query=query, fields=fields, index=index, **kw)
+        if df is None:  # nothing matched or bad query (already logged)
+            return
         if names is not None:
             df = df[df['name'].isin(names)]
         if len(df) == 0:
@@ -523,6 +525,10 @@ class MetaBase(type):
             kw.update(orient="records", indent=2)
         elif ext == "csv":
             kw.update(sep=";", index=False)
+        if ext == "xml":
+            # NB: pandas cannot write lists to XML and its default parser requires lxml (not the one of the standard library)
+            df = df.map(lambda v: str(v) if isinstance(v, (dict, list, set, tuple)) else v)
+            kw['parser'] = "etree"
         getattr(df.reset_index(), "to_" + EXPORT_FORMATS.get(ext, ext))(output, **kw)
     
     def list(self, **kw):
@@ -847,6 +853,10 @@ def _init_metaitem():
                 kw.update(orient="records", indent=2)
             elif ext == "csv":
                 kw.update(sep=";", index=False)
+            if ext == "xml":
+                # NB: pandas cannot write lists to XML and its default parser requires lxml (not the one of the standard library)
+                df = df.map(lambda v: str(v) if isinstance(v, (dict, list, set, tuple)) else v)
+                kw['parser'] = "etree"
             getattr(df.reset_index(), "to_" + EXPORT_FORMATS.get(ext, ext))(output, **kw)
         
         def get(self, item, error=True):

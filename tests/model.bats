@@ -52,8 +52,8 @@ load ./.init.sh
 
 @test "train models for every available algorithm based on $TEST_DS" {
   for ALGO in `list-all-algorithms`; do
-    # AdaBoost failing with AttributeError: 'DecisionTreeClassifier' object has no attribute 'ccp_alpha'
-    if [[ "$ALGO" != "ab" ]]; then
+    # LLM-based algorithms download models of several gigabytes
+    if [[ "$ALGO" != *-llm ]]; then
       run model train "$TEST_DS" -A $ALGO
       assert_success
     fi
@@ -62,6 +62,7 @@ load ./.init.sh
 
 # see issue #171
 @test "train a model based on $TEST_DS whose features.json is empty (converted by a former version)" {
+  run model purge ALL  # a trained model cannot be retrained
   echo "{}" > "$TESTS_DIR/$TEST_XP/datasets/$TEST_DS/features.json"
   run model train "$TEST_DS" -A dt
   assert_success

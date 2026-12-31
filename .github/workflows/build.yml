@@ -1,0 +1,117 @@
+# This workflow builds the Docker image of the Packing Box, then runs the BATS test suite (tests/*.bats) in it.
+#
+# Building and testing are done in a single job as the image is too large for being passed between jobs (the cache of
+#  GitHub Actions is limited to 10GB per repository) ; for the same reason, layers are not cached. The image is not
+#  published.
+
+name: build
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["docs/**", "**.md", "CITATIONS.bib", ".readthedocs.yml", ".github/ISSUE_TEMPLATE/**"]
+  pull_request:
+    paths-ignore: ["docs/**", "**.md", "CITATIONS.bib", ".readthedocs.yml", ".github/ISSUE_TEMPLATE/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash                     # (this sets "pipefail", hence a failing command piped to "tee" fails its step)
+
+env:
+  IMAGE: dhondta/packing-box
+  BOX: packing-box
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350            # (the limit of GitHub is 6 hours ; this leaves time for uploading the logs)
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
+    # the image takes more than the 14GB guaranteed on the runner ; remove preinstalled software that is not used here
+    - name: Free disk space
+      run: |
+        sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/share/swift /opt/ghc /usr/local/.ghcup \
+                    /opt/hostedtoolcache /usr/local/share/boost /usr/local/share/powershell
+        docker system prune --all --force
+        df -h /
+    - name: Build the image
+      run: |
+        mkdir -p logs
+        docker build --progress=plain -t "$IMAGE" . 2>&1 | tee logs/docker-build.log
+        df -h /
+    # NB: the setup of an item (e.g. a packer) that fails does not make the build fail ; the statistics tell about it
+    - name: Start the box
+      run: |
+        docker run -d --init --name "$BOX" -h "$BOX" --entrypoint sleep "$IMAGE" infinity
+        docker exec "$BOX" bash -c 'cat ~/.opt/logs/setup-stats.txt' | tee logs/setup-stats.txt
+        { echo "### Setup of items"; echo '```'; cat logs/setup-stats.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+    # tests make datasets from the PE files of Wine's folders, normally created when opening a terminal (see .bashrc)
+    - name: Initialize Wine
+      run: |
+        docker exec -e WINEDEBUG=-all "$BOX" bash -c '
+          for ARCH in 32 64; do
+            WINEPREFIX="$HOME/.wine$ARCH" WINEARCH="win$ARCH" timeout 600 xvfb-run -a wineboot --init \
+              || echo "::warning::could not initialize ~/.wine$ARCH"
+          done
+          test -d ~/.wine64/drive_c/windows/system32'
+    # the libraries are not part of the repository (see tests/install.sh) ; bats itself is installed in the image
+    - name: Get the BATS libraries
+      run: |
+        get() {
+          git init -q "tests/.bats/$1"
+          git -C "tests/.bats/$1" fetch -q --depth 1 "https://github.com/bats-core/$1.git" "$2"
+          git -C "tests/.bats/$1" checkout -q FETCH_HEAD
+        }
+        get bats-support 3c8fadc5097c9acfc96d836dced2bb598e48b009
+        get bats-assert  44913ffe6020d1561c4c4d1e26cda8e07a1f374f
+        get bats-file    2fddb2b831d65cdf2e411f3b47f4677fbb15729c
+        # tests write in their own folder, hence a copy owned by the user of the box instead of a volume
+        tar -c tests | docker exec -i "$BOX" bash -c 'tar -x -C ~'
+    # every file is run, whatever fails before, and gets its own log
+    - name: Run the BATS tests
+      run: |
+        { echo "### BATS tests"; echo "File | Result | Passed | Failed | Skipped"; echo "---|---|--:|--:|--:"; } \
+          >> "$GITHUB_STEP_SUMMARY"
+        FAILED=()
+        for FILE in tests/*.bats; do
+          NAME="$(basename "$FILE" .bats)"; LOG="logs/$NAME.tap"
+          echo "::group::$NAME"
+          RC=0
+          docker exec "$BOX" bash -c 'cd ~/tests && timeout -k 30 45m bats --tap --timing "$1.bats"' _ "$NAME" \
+            < /dev/null 2>&1 | tee "$LOG" || RC=$?
+          echo "::endgroup::"
+          SKIPPED=$(grep -cE '^ok .* # skip' "$LOG" || true)
+          OK=$(( $(grep -cE '^ok ' "$LOG" || true) - SKIPPED )); KO=$(grep -cE '^not ok ' "$LOG" || true)
+          case $RC in
+            0)       RESULT="passed" ;;
+            124|137) RESULT="**timed out**" ;;
+            *)       RESULT="**failed**" ;;
+          esac
+          echo "$NAME | $RESULT | $OK | $KO | $SKIPPED" >> "$GITHUB_STEP_SUMMARY"
+          if [ $RC -ne 0 ]; then
+            FAILED+=("$NAME")
+            echo "::error file=$FILE::$NAME: $KO failed test(s) (exit code $RC)"
+            grep -E '^not ok ' "$LOG" || true
+          fi
+        done
+        if [ ${#FAILED[@]} -gt 0 ]; then
+          echo "Failed: ${FAILED[*]}"
+          exit 1
+        fi
+    - name: Upload the logs
+      if: always()
+      uses: actions/upload-artifact@v7
+      with:
+        name: logs
+        path: logs
+        if-no-files-found: ignore

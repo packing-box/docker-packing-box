@@ -402,7 +402,7 @@ _PLOTS = {
     'features-scatter': _features_scatter_plot,
     'infogain-bar':     _information_gain_bar_chart,
     'infogain-heatmap': _information_gain_comparison_heatmap,
-    'labels-pie':       _labels_pie_chart,
+    'labels':           _labels_pie_chart,
     'samples':          _samples_individual_visualization,
 }
 
