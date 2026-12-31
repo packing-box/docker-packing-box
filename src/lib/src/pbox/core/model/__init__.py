@@ -123,12 +123,12 @@ class BaseModel(Entity):
         # case 1: fileless dataset (where features are already computed)
         if isinstance(ds, FilelessDataset):
             l.info("Loading features...")
-            for exe in ds:  # take the very first sample
-                break
-            exe = Executable(exe)
+            # NB: features.json may not match the data, e.g. if the dataset was converted by a former version of pbox
+            if ds._match_features():
+                l.warning("features.json does not match data.csv ; using the feature columns of data.csv instead")
             if not data_only:
-                self._features.update(exe.features)
-            self._data = ds._data[list(exe.features.keys())]
+                self._features.update(ds._features)
+            self._data = ds._data[list(ds._features.keys())]
             self._target = ds._data.loc[:, ds._data.columns == "label"]
         # case 2: normal dataset (features shall still be computed)
         elif isinstance(ds, Dataset):
@@ -282,7 +282,7 @@ class BaseModel(Entity):
         l.debug("> feature selection: remove 0-variance features")
         selector = VarianceThreshold()
         selector.fit(self._data.iloc[train_idx])
-        kept_features = set(self._data.columns[selector.get_support(indices=True)])
+        kept_features = self._data.columns[selector.get_support(indices=True)]
         no_variance = sorted([f for f in self._features.keys() if f not in kept_features])
         if len(no_variance) > 0:
             if has_fnames:

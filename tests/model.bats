@@ -60,6 +60,16 @@ load ./.init.sh
   done
 }
 
+# see issue #171
+@test "train a model based on $TEST_DS whose features.json is empty (converted by a former version)" {
+  echo "{}" > "$TESTS_DIR/$TEST_XP/datasets/$TEST_DS/features.json"
+  run model train "$TEST_DS" -A dt
+  assert_success
+  assert_output --partial 'features.json does not match data.csv'
+  assert_output --partial 'Classification metrics'
+  refute_output --partial 'No selectable feature'
+}
+
 # ✓ purge
 @test "purge all models" {
   run model purge ALL
