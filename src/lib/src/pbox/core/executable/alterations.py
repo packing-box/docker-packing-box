@@ -151,7 +151,7 @@ class Alterations(list, metaclass=MetaBase):
                                 dsbcnt += 1
             # consider re-enabling only alterations for which there is no more than one alteration per format ;
             #  if multiple alterations on the same format, leave these disabled
-            reenable = Alterations.names
+            reenable = list(Alterations.names)  # a copy, as the list of names is cached
             for fmt, alts in a.registry.items():
                 if len(alts) > 1:
                     for alt in alts.keys():

@@ -506,12 +506,12 @@ class Dataset(Entity):
             lst, tmp = [e for e in self if e.label not in [NOT_PACKED, NOT_LABELLED]], []
             if n > len(lst):
                 l.warning(f"{n} packed samples were requested but only {len(lst)} were found")
-            n = min(n, len(lst))
+            n = min(n, len(lst)) or len(lst)  # by default, export them all
             l.info(f"Exporting {n} packed executables from {self.basename} to '{dst}'...")
             if 0 < n < len(lst):
                 random.shuffle(lst)
             with progress_bar("packed samples", target=self.basename) as p:
-                for exe in enumerate(lst[:n]):
+                for exe in p.track(lst[:n]):
                     fn = f"{exe.label}_{Path(exe.realpath).filename}"
                     if fn in tmp:
                         l.warning(f"duplicate '{fn}'")
@@ -521,12 +521,13 @@ class Dataset(Entity):
             return
         if dst.extension == "":
             dst = dst.dirname.joinpath(f"{dst.stem}.{format or 'zip'}")
-        if dst.extension in [".arff", ".csv", ".db", ".dsff"]:
+        if (ext := dst.extension) in [".arff", ".csv", ".db", ".dsff"]:
+            format = ext[1:]
             if self._files:
                 self._compute_all_features(**kw)
             fields = ["hash"] + EXE_METADATA
             fnames = [h for h in self._data.columns if h not in fields + ["label", "Index"]]
-            c = fields[:-1] + fnames + ["label"]
+            c = fields + fnames + ["label"]
             d = self._data[c].values.tolist()
             d.insert(0, c)
             from dsff import DSFF
@@ -824,6 +825,7 @@ class Dataset(Entity):
                         label = p.pack(dest)
                         # means that this kind of executable is not supported by this packer
                         if label is None:
+                            label = NOT_PACKED
                             continue
                         # means that the executable was packed but modifying the file type
                         if fmt != dest.format and label not in [NOT_LABELLED, NOT_PACKED]:
@@ -1354,7 +1356,7 @@ class Dataset(Entity):
                     if 'hash' in data.columns and 'label' in data.columns:
                         labels = {}
                         for i in range(len(data)):
-                            labels[data.loc[i, "hash"]] = [data.loc[i, "label"]]
+                            labels[data.loc[i, "hash"]] = data.loc[i, "label"]
         if not isinstance(labels, dict):
             raise ValueError("Bad labels ; not a dictionary, a valid JSON file or a data CSV file")
         return {h: l or NOT_PACKED for h, l in labels.items()}

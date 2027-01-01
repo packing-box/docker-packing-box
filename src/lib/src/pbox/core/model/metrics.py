@@ -57,7 +57,7 @@ def _labels_to_integers(array, transdict=None, not_labelled_idx=None):
         not_labelled_idx = list(set((not_labelled_idx or []) + list(np.where(array == -1)[0])))
         return array, transdict, not_labelled_idx
     # if no translation dictionary was provided, compute it based on the collected labels
-    if transdict is None:
+    if not transdict:
         transdict = {NOT_LABELLED: -1, NOT_PACKED: 0}
         for v in transdict.keys():
             __rm(v)
@@ -67,12 +67,10 @@ def _labels_to_integers(array, transdict=None, not_labelled_idx=None):
     for v in transdict.keys():
         __rm(v)
     if len(labels) > 0:
-        for i, v in enumerate(labels, len(labels)):
+        for i, v in enumerate(labels, max(transdict.values()) + 1):
             transdict[v] = i
     # map the values from the translation dictionary to the input array
-    sorted_idx = np.argsort(transdict.keys())
-    idx = np.searchsorted(transdict.keys(), array, sorter=sorted_idx)
-    new_array = np.asarray(transdict.values())[sorted_idx][idx]
+    new_array = np.array([transdict[x] for x in np.asarray(array).tolist()])
     return new_array, transdict, list(set((not_labelled_idx or []) + list(np.where(new_array == -1)[0])))
 
 
@@ -122,7 +120,9 @@ def highlight_best(data, headers=None, exclude_cols=[0, -1], formats=_METRIC_DIS
         raise ValueError("headers and row lengths mismatch")
     ndata, exc_cols = [], [x % len(headers) for x in exclude_cols]
     maxs = [None if i in exc_cols else 0 for i, _ in enumerate(headers)]
-    fl = lambda f: -1. if f == "-" else float(f)
+    # note: the values from the saved performance data are already formatted (e.g. "98.50%" or "1.250ms")
+    fl = lambda f: -1. if f == "-" else float(f.rstrip("%ms") if isinstance(f, str) else f)
+    fmt = lambda k, v: v if isinstance(v, str) else (formats or {}).get(k, lambda x: x)(v)
     # search for best values
     for d in data:
         for i, v in enumerate(d):
@@ -131,8 +131,8 @@ def highlight_best(data, headers=None, exclude_cols=[0, -1], formats=_METRIC_DIS
             maxs[i] = max(maxs[i], fl(v))
     # reformat the table, setting bold text for best values
     for d in data:
-        ndata.append([bold((formats or {}).get(k, lambda x: x)(v)) if maxs[i] and fl(v) == maxs[i] else \
-                     (formats or {}).get(k, lambda x: x)(v) for i, (k, v) in enumerate(zip(headers, d))])
+        ndata.append([bold(fmt(k, v)) if maxs[i] and fl(v) == maxs[i] else fmt(k, v) \
+                      for i, (k, v) in enumerate(zip(headers, d))])
     return ndata
 
 
@@ -176,7 +176,7 @@ def classification_metrics(X, y_pred, y_true=None, y_proba=None, labels=None, sa
         yt, yp, ypr, d = _map_values_to_integers(y_true, y_pred, y_proba, **kw)
         mcc = skm.matthews_corrcoef(yt, yp)
     if labels is None and d is not None:
-        labels = [k for k in d.keys() if k not in [NOT_LABELLED, NOT_PACKED]]
+        labels = [v for k, v in d.items() if k not in [NOT_LABELLED, NOT_PACKED]]
     accuracy = skm.accuracy_score(yt, yp, sample_weight=sample_weight)
     precision, recall, fmeasure, _ = skm.precision_recall_fscore_support(yt, yp, labels=labels or None,
                                                                          average=["weighted", None][binary],

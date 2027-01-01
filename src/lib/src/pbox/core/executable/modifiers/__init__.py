@@ -74,7 +74,7 @@ def _rename_section(old_section, new_name, error=True):
         raise ValueError("New section name shall not be None")
     def _rename_section(parsed, logger):
         try:
-            sec = parsed.section(old_section, original=True) if isinstance(old_section, str) else old_section
+            sec = parsed.section(old_section, original=True)  # the original, as a change to its wrapper is not built
         except ValueError:
             if error:
                 raise

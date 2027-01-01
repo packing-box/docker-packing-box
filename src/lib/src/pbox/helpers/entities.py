@@ -42,10 +42,12 @@ class Entity:
             self = _CACHE[cls.entity][h]
         else:
             cls.logger.debug(f"creating {cls.__name__}({self.name})...")
-            _CACHE[cls.entity][h] = self
+            if self.path:  # when it has no name yet (e.g. a model to be trained), the next one shall not be this one
+                _CACHE[cls.entity][h] = self
         for attr, default in getattr(self, "DEFAULTS", {}).items():
             if not hasattr(self, attr):
-                setattr(self, attr, default)
+                # default values are made by functions, so that no instance shares its own with the others
+                setattr(self, attr, default())
         if not load or self._loaded:
             return self
         if load and hasattr(self, "_load"):
@@ -93,7 +95,7 @@ class Entity:
         """ Remove the current entity from cache. """
         # important note: not using __hash__() as some Entity's children may define __eq__() ; in this case, __hash__
         #                  automatically becomes None and causes an Error
-        del _CACHE[self.__class__.entity][int.from_bytes(hashlib.md5(str(self.path).encode()).digest(), "little")]
+        _CACHE[self.__class__.entity].pop(int.from_bytes(hashlib.md5(str(self.path).encode()).digest(), "little"), None)
     
     def exists(self):
         """ Dummy exists method. """
@@ -213,14 +215,15 @@ class Entity:
         purged = False
         def _iter(n):
             # purge everything
-            if n == SPECIAL_INPUTS[0]:
+            if (n or "").upper() == SPECIAL_INPUTS[0]:
                 for obj in cls.iteritems():
                     yield obj
             # purge a bunch of datasets based on a wildcard
             elif "*" in (n or ""):
-                n = r"^%s$" % n.replace("*", "(.*)")
+                n = r"^%s$" % ".*".join(map(re.escape, n.split("*")))
                 for obj in cls.iteritems():
-                    yield obj
+                    if re.match(n, obj.basename):
+                        yield obj
             # purge a single target dataset
             else:
                 yield cls(n, load=False)
@@ -229,7 +232,7 @@ class Entity:
             obj._purge()
             purged = True
         if not purged:
-            cls.logger.warning(f"No {cls.entity} to purge in workspace ({config[f'{cls.entity}s']})" if name == "all" \
+            cls.logger.warning(f"No {cls.entity} to purge in workspace ({config[f'{cls.entity}s']})" if (name or "").upper() == "ALL" \
                                else f"No {cls.entity} matched the given name")
     
     @classmethod

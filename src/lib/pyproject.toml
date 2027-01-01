@@ -40,7 +40,7 @@ classifiers = [
   "Topic :: Software Development :: Libraries :: Python Modules",
 ]
 dependencies = [
-  "bintropy>=1.5.7",
+  "bintropy>=1.6.0",
   "capstone",
   "dsff>=1.2.2",
   "exeplot>=0.5.4",

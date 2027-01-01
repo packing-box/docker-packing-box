@@ -21,7 +21,7 @@ _FFI.cdef(
 _FUZZY_LIB = _FFI.dlopen("libfuzzy.so")
 _FUZZY_MAX_RESULT = 2048
 _HASH_FORMATS_REGEX = {
-    'tlsh':    re.compile(r"^[0-9A-F]{70}$"),
+    'tlsh':    re.compile(r"^(T1)?[0-9A-F]{70}$"),  # prefixed with its version since TLSH 4
     'ssdeep':  re.compile(r"^\d+(?:\:[^\:]+){2}$"),
     'sdhash':  re.compile(r"^sdbf(?:\-[a-z]+)?(?:\:[^\:]+){12,}$"),
     'mrsh-v2': re.compile(r"^[^:]+(?:\:[^\:]+){4}$"),

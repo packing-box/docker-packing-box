@@ -84,8 +84,8 @@ class Executable(Path):
                 for a in meta_fields:
                     # in some cases, we may instantiate an executable coming from a dataset and pointing on an altered
                     #  sample that has been corrupted ; then it is necessary to recompute the filetype (aka signature)
-                    #  and the format attributes
-                    if a in ["format", "signature"]:
+                    #  and the format attributes ; this needs the file, hence not with a fileless dataset
+                    if a in ["format", "signature"] and ds1._files:
                         continue
                     setattr(exe, a, d[a])
                 f = {a: v for a, v in d.items() if a not in fields and str(v) != "nan"}
@@ -180,7 +180,7 @@ class Executable(Path):
         return bintropy.entropy(self.read_bytes(), blocksize, ignore_half_block_zeros, ignore_half_block_same_byte)
     
     def compare(self, file2):
-        from ...helpers.files import compare_files
+        from ...helpers.fuzzhash import compare_files
         return compare_files(self, file2)
     
     def copy(self, extension=False, overwrite=False):
@@ -221,9 +221,8 @@ class Executable(Path):
     def image(self, grayscale=False):
         from math import ceil, sqrt
         from PIL import Image
-        f, m = [3, 1][grayscale], ["RGB", "L"][grayscale]
-        s = int(ceil(sqrt(ceil(len(pixels := self.pixels(grayscale, True))))))
-        return Image.fromarray(np.frombuffer(pixels, dtype=np.uint8).reshape((s, s, f)), mode=m)
+        s = int(ceil(sqrt(len(pixels := self.pixels(grayscale, True)))))
+        return Image.fromarray(np.array(pixels, dtype=np.uint8).reshape((s, s) if grayscale else (s, s, 3)))
     
     def is_valid(self):
         return self.format is not None
@@ -288,7 +287,7 @@ class Executable(Path):
         if pad:
             s = int(ceil(sqrt(ceil((size) / factor))))
             rawbytes += int((s * s * factor) - size) * b'\xff'
-        return [tuple(rawbytes[i:i+factor]) for i in range(0, size, factor)]
+        return [tuple(rawbytes[i:i+factor]) for i in range(0, len(rawbytes), factor)]
     
     def scan(self, executables=(), **kwargs):
         l, verb = self._logger(**kwargs), kwargs.get('verbose', False) and len(executables) == 0

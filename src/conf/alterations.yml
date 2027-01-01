@@ -48,7 +48,7 @@ rename_packer_sections_2:
 rename_random_section_to_random_bytes:
   description: Rename a random section with random bytes
   result: 
-    PE: rename_section(choice(sections), randstr())
+    PE: rename_section(choice(binary['sections']), randstr())
 
 rename_text_section_to_null_bytes:
   description: Rename the .text section with null bytes

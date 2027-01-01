@@ -24,18 +24,14 @@ def _terms(lb):
 
 
 def block_entropy(data, blocksize=0, ignore_half_block_zeros=False, ignore_half_block_same_byte=False):
-    """ Shannon entropy, possibly per block of the given size ; same as bintropy.entropy (1.5.7).
+    """ Shannon entropy, possibly per block of the given size ; same as bintropy.entropy (1.6.0).
 
     Returns the entropy of the whole input when blocksize is 0 and the input holds a single block, otherwise a tuple
      (entropies per block, average entropy), with None for the ignored blocks.
 
-    NB: as in bintropy, 'ignore_half_block_zeros' has no effect on bytes (it compares the most common items, which are
-         integers for bytes, with "\\x00" and b"\\x00") ; only 'ignore_half_block_same_byte' ignores blocks.
-
     NB: for speed, everything per block runs in C-implemented built-ins (set, map over bytes.count, max, sum), with the
          terms p * log2(p) taken from a table per block length (see _terms) ; the counts are the same integers and the
-         terms are summed in the order of bintropy (that of set(block)), with the same sum(), hence a bit-identical
-         result. """
+         terms are summed with the same sum(), hence the same result. """
     e, l = [], len(data)
     if l == 0:
         return ([], None) if blocksize > 0 else 0.
@@ -49,7 +45,7 @@ def block_entropy(data, blocksize=0, ignore_half_block_zeros=False, ignore_half_
         if ignore_half_block_zeros or ignore_half_block_same_byte:
             if (max_occ := max(chr_cts)) > lb // 2:
                 ignore = ignore_half_block_same_byte or ignore_half_block_zeros and \
-                         any(c in [v for v, n in zip(values, chr_cts) if n == max_occ] for c in ["\x00", b"\x00"])
+                         any(c in [v for v, n in zip(values, chr_cts) if n == max_occ] for c in ["\x00", 0])
         if ignore:
             e.append(None)
             n_ignored += 1

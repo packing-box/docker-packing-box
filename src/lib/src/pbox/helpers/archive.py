@@ -86,37 +86,41 @@ def is_archive(path):
 @logging.bindLogger
 def read_archive(path, destination=None, filter_func=None, path_cls=None, origin=None, keep_files=False, no_ext=False,
                  recurse=True):
-    cnt = 0
-    with get_archive_class(path, origin)(path, destination=destination, keep_files=keep_files, no_ext=no_ext) as p:
-        origin = origin or Path(f"[{p.filename}:{hashlib.sha256_file(p)}]")
-        # walk files from the target path
-        for fp in ([p._dst] if p._dst.is_file() else p._dst.walk()):
-            if not fp.is_file():
-                continue
-            if path_cls is not None:
-                fp = path_cls(fp)
-            fp._dst = p._dst
-            fp.origin = origin
-            # try to recurse archives if relevant
-            try:
-                if recurse:
-                    for sfp in read_archive(fp, None, filter_func, path_cls, origin.joinpath(fp.relative_to(fp._dst)),
-                                            keep_files, no_ext):
-                        sfp._parent = fp.relative_to(fp._dst)
-                        yield sfp
-                    continue  # do not yield the file if it was itself an archive
-            except BadFileFormat:
-                pass
-            # otherwise, if this path is filtered, stop here
-            if callable(filter_func) and not filter_func(fp):
-                continue
-            # if not an archive or no recursion needed, just output the file path
-            if logger:
-                logger.debug(origin.joinpath(fp.relative_to(p._dst)))
-            yield fp
-            cnt += 1
-    if logger and cnt > 0:
-        logger.info(f"Selected {cnt} files from {origin}")
+    # the logger is only bound while this function runs, not while the files are iterated ; hence, pass it as an argument
+    def _read(origin, logger):
+        cnt = 0
+        with get_archive_class(path, origin)(path, destination=destination, keep_files=keep_files, no_ext=no_ext) as p:
+            origin = origin or Path(f"[{p.filename}:{hashlib.sha256_file(p)}]")
+            # walk files from the target path
+            for fp in ([p._dst] if p._dst.is_file() else p._dst.walk()):
+                if not fp.is_file():
+                    continue
+                if path_cls is not None:
+                    fp = path_cls(fp)
+                fp._dst = p._dst
+                fp.origin = origin
+                # try to recurse archives if relevant
+                try:
+                    if recurse:
+                        for sfp in read_archive(fp, None, filter_func, path_cls,
+                                                origin.joinpath(fp.relative_to(fp._dst)), keep_files, no_ext,
+                                                logger=logger):
+                            sfp._parent = fp.relative_to(fp._dst)
+                            yield sfp
+                        continue  # do not yield the file if it was itself an archive
+                except BadFileFormat:
+                    pass
+                # otherwise, if this path is filtered, stop here
+                if callable(filter_func) and not filter_func(fp):
+                    continue
+                # if not an archive or no recursion needed, just output the file path
+                if logger:
+                    logger.debug(origin.joinpath(fp.relative_to(p._dst)))
+                yield fp
+                cnt += 1
+        if logger and cnt > 0:
+            logger.info(f"Selected {cnt} files from {origin}")
+    return _read(origin, logger)
 
 
 @logging.bindLogger
