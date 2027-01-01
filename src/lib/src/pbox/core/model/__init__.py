@@ -883,8 +883,8 @@ class Model(BaseModel):
         l, ds, multiclass = self.logger, kw['dataset'], kw.get('multiclass', False)
         try:
             cls = self._algorithm = Algorithm.get(algorithm)
-        except ValueError:
-            l.error(f"{algorithm} not available")
+        except ValueError as e:
+            l.error(f"Algorithm {e}")
             return
         kw['preprocessor'] = kw.get('preprocessor') or getattr(cls, "preprocessors", [])
         algo = cls.__class__.__name__

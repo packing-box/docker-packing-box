@@ -2,6 +2,8 @@
 """ Tests for the configuration (pbox.helpers.config) and the definitions of the repository (src/conf). """
 import configparser
 
+import sys
+
 import pytest
 
 pytest.importorskip("pbox")
@@ -92,6 +94,33 @@ def test_algorithms():
         assert algo.description
     with pytest.raises(ValueError):
         Algorithm.get("unknown")
+
+
+def test_unavailable_algorithm(tmp_path):
+    """ An algorithm whose class cannot be imported is skipped, with the reason ; the other ones are kept. """
+    from pbox import Algorithm
+    from pbox.helpers import Path
+    tmp_path.joinpath("broken_package.py").write_text("assert False, 'missing file'")
+    p = Path(str(tmp_path.joinpath("algorithms.yml")))
+    p.write_text("Supervised:\n"
+                 "  DT:\n    base: !!python/name:sklearn.tree.DecisionTreeClassifier\n    description: d\n"
+                 "  A:\n    base: !!python/name:broken_package.A\n    description: a\n"
+                 "  B:\n    base: !!python/name:not_installed.B\n    description: b\n")
+    previous = Algorithm.config
+    sys.path.insert(0, str(tmp_path))
+    try:
+        Algorithm.config = p
+        assert [a.name for a in Algorithm.registry] == ["dt"] and not Algorithm.get("dt").is_weka()
+        for name, reason in (("A", "missing file"), ("b", "not_installed")):
+            with pytest.raises(ValueError, match=f"not available.*{reason}"):
+                Algorithm.get(name)
+        with pytest.raises(ValueError, match="not defined"):
+            Algorithm.get("C")
+        assert Algorithm.get("a", error=False) is None
+    finally:
+        sys.path.remove(str(tmp_path))
+        Algorithm.config = previous
+    assert len(Algorithm.registry) > 20
 
 
 def test_features_of_every_format():

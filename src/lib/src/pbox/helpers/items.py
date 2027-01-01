@@ -1093,10 +1093,11 @@ def _init_item():
 lazy_load_object("Item", _init_item)
 
 
-def load_yaml_config(cfg, no_defaults=(), parse_defaults=True, auto_tag=True):
+def load_yaml_config(cfg, no_defaults=(), parse_defaults=True, auto_tag=True, loader=None):
     """ Load a YAML configuration, either as a single file or a folder with YAML files (in this case, loading
          defaults.yml in priority to get the defaults first). """
     from copy import deepcopy
+    loader = loader or yaml.Loader
     # local function for expanding defaults from child configurations
     def _set(config, defaults_=None):
         if parse_defaults:
@@ -1162,12 +1163,12 @@ def load_yaml_config(cfg, no_defaults=(), parse_defaults=True, auto_tag=True):
         defaults_, dflt = deepcopy(defaults), folder.joinpath("defaults.yml")
         if dflt.is_file():
             with dflt.open() as f:
-                defaults_.update(yaml.load(f, Loader=yaml.Loader) or {})
+                defaults_.update(yaml.load(f, Loader=loader) or {})
         for cfg in folder.listdir(lambda p: p.extension == ".yml"):
             if cfg.stem == "defaults":
                 continue
             with cfg.open() as f:
-                config = yaml.load(f, Loader=yaml.Loader) or {}
+                config = yaml.load(f, Loader=loader) or {}
             _set(config, defaults_)
             for k, v in config.items():
                 _merge(base, k, v)
@@ -1186,7 +1187,7 @@ def load_yaml_config(cfg, no_defaults=(), parse_defaults=True, auto_tag=True):
     else:
         try:
             with p.open() as f:
-                d = _set(yaml.load(f, Loader=yaml.Loader) or {})
+                d = _set(yaml.load(f, Loader=loader) or {})
         except FileNotFoundError:
             raise OSError(f"Did you forget to prepend \"./\" to force a relative path ?")
     # collect properties that are applicable for all the other items
