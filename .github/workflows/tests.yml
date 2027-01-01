@@ -1,0 +1,55 @@
+# This workflow runs the unit tests of the library (src/lib/tests) on Python 3.14, the version used in the box.
+#
+# These tests need neither the Docker image nor its tools (detectors, packers, ...). The image is not built here as it
+#  is too large for the runners of GitHub ; the BATS tests (tests/*.bats), which need it, are to be run in the box.
+#
+# No action is used (e.g. actions/checkout), as the organization only allows its own ones.
+
+name: tests
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["docs/**", "**.md", "CITATIONS.bib", ".readthedocs.yml", ".github/ISSUE_TEMPLATE/**"]
+  pull_request:
+    paths-ignore: ["docs/**", "**.md", "CITATIONS.bib", ".readthedocs.yml", ".github/ISSUE_TEMPLATE/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+    # (the repository is public, no token is needed ; for a pull request, this is its merge with the target branch)
+    - name: Get the repository
+      run: |
+        git init -q .
+        git fetch -q --depth 1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+        git checkout -q FETCH_HEAD
+        git log -1 --oneline
+    # libfuzzy and libmagic are loaded by the library ; the compilers are for the dependencies without a wheel
+    - name: Install the system packages
+      run: |
+        sudo apt-get update -q
+        sudo apt-get install -qy --no-install-recommends build-essential cmake libfuzzy-dev libmagic1
+    # angr is not a dependency of the library (see Dockerfile) but is needed for the Control Flow Graphs
+    - name: Install the library
+      run: |
+        pipx install uv
+        uv venv --python 3.14 "$RUNNER_TEMP/venv"
+        uv pip install --python "$RUNNER_TEMP/venv/bin/python" ./src/lib angr pytest
+    - name: Run the tests
+      run: |
+        cd src/lib
+        "$RUNNER_TEMP/venv/bin/python" -m pytest -ra --durations=10 tests
