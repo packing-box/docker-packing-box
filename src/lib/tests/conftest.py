@@ -4,6 +4,9 @@
 pbox computes its workspace (~/.packing-box) when it is imported and creates folders in there ; hence, before any
  import, HOME is set to a temporary folder holding the configuration and the data of the repository (src/conf, src/data).
  The tests therefore need neither the box nor its tools, and never touch the workspace of the user.
+
+The features of PE files rely on a tool of the box, pefeats ; it is replaced with its port to Python (pbox.portable),
+ whose output is the same (see test_portable.py), even if the tool is installed, so that results are the same everywhere.
 """
 import atexit
 import os
@@ -30,6 +33,19 @@ shutil.copytree(REPO.joinpath("src", "data"), WORKSPACE.joinpath("data"))
 # the default folder of the experiments (/mnt/packing-box/experiments) only exists in the box
 WORKSPACE.joinpath("experiments.env").write_text(str(HOME.joinpath("experiments")))
 sys.path.insert(0, str(SRC))
+PEFEATS = HOME.joinpath("bin", "pefeats")
+PEFEATS.parent.mkdir()
+PEFEATS.write_text(f'''#!{sys.executable}
+import sys
+sys.path.insert(0, {str(SRC.joinpath("pbox"))!r})  # (not to import pbox itself, which is slower)
+from portable.extractors.pefeats import pefeats, PefeatsError
+try:
+    print(",".join([sys.argv[1]] + pefeats(sys.argv[1])))
+except PefeatsError as e:
+    sys.exit(f"pefeats: {{e}}")
+''')
+PEFEATS.chmod(0o755)
+os.environ['PATH'] = f"{PEFEATS.parent}{os.pathsep}{os.environ.get('PATH', os.defpath)}"
 
 
 def make_elf64(code):
