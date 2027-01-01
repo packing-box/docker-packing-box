@@ -613,6 +613,9 @@ class MetaBase(type):
         self._config = p
         if getattr(self, "_has_registry", True):
             self._registry = None  # reset the registry
+        for a in ["_MetaBase__names", "_descriptions"]:  # reset what was computed from the former registry too
+            if a in self.__dict__:
+                delattr(self, a)
     
     @property
     def logger(self):

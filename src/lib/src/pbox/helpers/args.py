@@ -141,7 +141,7 @@ def add_argument(parser, *names, **kwargs):
 def alteration_identifier(name):
     from pbox.core.executable import Alterations
     Alterations(None)
-    if name not in Alterations.names():
+    if name not in Alterations.names:
         raise ValueError("Not an alteration identifier")
     return name
 

@@ -73,7 +73,10 @@ def __init_pl():
         def __getattribute__(self, name):
             if name in ["_args", "_log_message", "append", "logger", "pipeline", "pop", "preprocess", "serialize"]:
                 return object.__getattribute__(self, name)
-            return object.__getattribute__(object.__getattribute__(self, "pipeline"), name)
+            pipeline = object.__getattribute__(self, "pipeline")
+            if name == "steps" and pipeline is None:  # no step yet, e.g. when the model is not trained
+                return []
+            return object.__getattribute__(pipeline, name)
         
         def _log_message(self, step_idx):
             """ Overload original method to display messages with our own logger.

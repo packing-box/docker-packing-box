@@ -40,7 +40,7 @@ class ExeFormatDict(dict):
     def __getitem__(self, name):
         if name not in self.__all:
             raise UnknownFormatError("Bad executable format")
-        r = self.__get(0)['All']
+        r = dict(self.__get(0).get('All', {}))  # a copy, not to add the values of a format to those of the others
         fcls = [k for k in self.__get(1).keys() if name in FORMATS[k]]
         if len(fcls) > 0:
             r.update(self.__get(1)[fcls[0]])

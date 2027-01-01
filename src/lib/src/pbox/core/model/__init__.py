@@ -30,10 +30,10 @@ FLOAT_FORMAT = "%.6f"
 class BaseModel(Entity):
     """ Base class for a model. """
     DEFAULTS = {
-        '_features': {},
-        '_metadata': {},
-        '_performance': lazy_object(lambda: pd.DataFrame()),
-        'pipeline': lazy_object(lambda: DebugPipeline()),
+        '_features': dict,
+        '_metadata': dict,
+        '_performance': lambda: lazy_object(lambda: pd.DataFrame()),
+        'pipeline': lambda: lazy_object(lambda: DebugPipeline()),
     }
     
     def __len__(self):
@@ -352,7 +352,7 @@ class BaseModel(Entity):
         except AttributeError:
             proba = None
         metrics = cls.metrics if isinstance(cls.metrics, (list, tuple)) else [cls.metrics]
-        render(Section("Test results for: " + ds))
+        render(Section(f"Test results for: {ds}"))
         for metric in metrics:
             try:
                 m, h = self._metrics(self._data, prediction, self._target, proba, metric, dt, ignore_labels)
@@ -516,9 +516,6 @@ class Model(BaseModel):
         perf = pd.DataFrame()
         for m in models:
             data = []
-            for h in m._performance.columns:
-                if h not in perf.columns:
-                    perf.columns[h] = np.nan
             for _, row in m._performance.iterrows():
                 row = row.to_dict()
                 d = row['Dataset']
@@ -886,7 +883,7 @@ class Model(BaseModel):
         l, ds, multiclass = self.logger, kw['dataset'], kw.get('multiclass', False)
         try:
             cls = self._algorithm = Algorithm.get(algorithm)
-        except KeyError:
+        except ValueError:
             l.error(f"{algorithm} not available")
             return
         kw['preprocessor'] = kw.get('preprocessor') or getattr(cls, "preprocessors", [])
