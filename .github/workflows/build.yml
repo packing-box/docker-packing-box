@@ -51,11 +51,27 @@ jobs:
                     /opt/hostedtoolcache /usr/local/share/boost /usr/local/share/powershell
         docker system prune --all --force
         df -h /
+    # a runner that lacks disk or memory is lost with its logs ; hence tell what is left every minute and stop before this
     - name: Build the image
       run: |
         mkdir -p logs
-        docker build --progress=plain -t "$IMAGE" . 2>&1 | tee logs/docker-build.log
-        df -h /
+        docker build --progress=plain -t "$IMAGE" . > >(tee logs/docker-build.log) 2>&1 &
+        PID=$!; LOW=; N=0
+        while kill -0 $PID 2>/dev/null; do
+          DISK=$(df --output=avail -m / | tail -1 | tr -d ' '); MEM=$(awk '/^MemAvailable/ {print int($2/1024)}' /proc/meminfo)
+          SWAP=$(awk '/^SwapFree/ {print int($2/1024)}' /proc/meminfo)
+          [ $(( N++ % 12 )) -eq 0 ] && echo "[runner] left: disk ${DISK}MB, memory ${MEM}MB, swap ${SWAP}MB"
+          [ "$DISK" -lt 3000 ] && LOW="disk (${DISK}MB left)"
+          [ $(( MEM + SWAP )) -lt 1000 ] && LOW="memory (${MEM}MB left, swap ${SWAP}MB)"
+          if [ -n "$LOW" ]; then
+            echo "::error::build stopped, the runner lacks $LOW"
+            kill $PID; break
+          fi
+          sleep 5
+        done
+        RC=0; wait $PID || RC=$?
+        df -h /; free -m
+        [ -z "$LOW" ] && exit $RC || exit 1
     # NB: the setup of an item (e.g. a packer) that fails does not make the build fail ; the statistics tell about it
     - name: Start the box
       run: |
