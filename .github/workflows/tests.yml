@@ -24,7 +24,7 @@ concurrency:
 
 defaults:
   run:
-    shell: bash
+    shell: bash                     # (this sets "pipefail", hence failing tests piped to "tee" fail the step)
 
 jobs:
   tests:
@@ -38,13 +38,15 @@ jobs:
         git fetch -q --depth 1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
         git checkout -q FETCH_HEAD
         git log -1 --oneline
-    # libfuzzy and libmagic are loaded by the library, which also runs zip and Java (for the algorithms of Weka) ; the
-    #  compilers are for the dependencies without a wheel
+    # libfuzzy and libmagic are loaded by the library, which also runs unar and zip/unzip for the archives ; without the
+    #  JAR files of Weka (and libsvm, that it requires), no algorithm can be loaded, even those not from Weka ;
+    #  the compilers are for the dependencies without a wheel
     - name: Install the system packages
       run: |
         sudo apt-get update -q
         sudo apt-get install -qy --no-install-recommends build-essential cmake default-jre-headless libfuzzy-dev \
-                                                                    libmagic1 unzip zip
+                                                         libmagic1 libsvm-java unar unzip weka zip
+        ls -L /usr/share/java/weka.jar /usr/share/java/libsvm.jar
     # angr is not a dependency of the library (see Dockerfile) but is needed for the Control Flow Graphs
     - name: Install the library
       run: |
@@ -54,4 +56,17 @@ jobs:
     - name: Run the tests
       run: |
         cd src/lib
-        "$RUNNER_TEMP/venv/bin/python" -m pytest -ra --durations=10 tests
+        "$RUNNER_TEMP/venv/bin/python" -m pytest -ra --durations=10 tests 2>&1 | tee "$RUNNER_TEMP/tests.log"
+    # annotations can be read without being signed in to GitHub, unlike the logs (at most 4096 characters each)
+    - name: Tell what failed
+      if: failure()
+      run: |
+        LOG="$RUNNER_TEMP/tests.log"
+        [ -f "$LOG" ] || exit 0
+        annotate() {
+          TEXT="$(cut -c1-250 | head -c 3800)"; TEXT="${TEXT//'%'/%25}"
+          [ -z "$TEXT" ] || echo "::error title=$1::${TEXT//$'\n'/%0A}"
+        }
+        { grep -E '^(FAILED|ERROR) ' "$LOG" || tail -30 "$LOG"; } | annotate "Failed tests"
+        { grep -E '^E  ' "$LOG" || true; } | awk '!seen[$0]++' | annotate "Errors"
+        { grep -E '^[^ ]+\.py:[0-9]+: ' "$LOG" || true; } | awk '!seen[$0]++' | annotate "Locations"

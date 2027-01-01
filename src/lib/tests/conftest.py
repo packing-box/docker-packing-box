@@ -26,6 +26,9 @@ HOME = Path(tempfile.mkdtemp(prefix="pbox-tests-"))
 atexit.register(shutil.rmtree, HOME, ignore_errors=True)
 os.environ['HOME'] = str(HOME)
 os.environ['MPLBACKEND'] = "Agg"
+# temporary files go there too, especially the backups of datasets (see Dataset.backup), not to mix with those of the user
+tempfile.tempdir = os.environ['TMPDIR'] = str(HOME.joinpath("tmp"))
+HOME.joinpath("tmp").mkdir()
 WORKSPACE = HOME.joinpath(".packing-box")
 WORKSPACE.mkdir()
 shutil.copytree(REPO.joinpath("src", "conf"), WORKSPACE.joinpath("conf"))
