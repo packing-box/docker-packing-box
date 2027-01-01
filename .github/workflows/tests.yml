@@ -38,11 +38,13 @@ jobs:
         git fetch -q --depth 1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
         git checkout -q FETCH_HEAD
         git log -1 --oneline
-    # libfuzzy and libmagic are loaded by the library ; the compilers are for the dependencies without a wheel
+    # libfuzzy and libmagic are loaded by the library, which also runs zip and Java (for the algorithms of Weka) ; the
+    #  compilers are for the dependencies without a wheel
     - name: Install the system packages
       run: |
         sudo apt-get update -q
-        sudo apt-get install -qy --no-install-recommends build-essential cmake libfuzzy-dev libmagic1
+        sudo apt-get install -qy --no-install-recommends build-essential cmake default-jre-headless libfuzzy-dev \
+                                                                    libmagic1 unzip zip
     # angr is not a dependency of the library (see Dockerfile) but is needed for the Control Flow Graphs
     - name: Install the library
       run: |
