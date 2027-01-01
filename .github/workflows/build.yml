@@ -3,6 +3,9 @@
 # Building and testing are done in a single job as the image is too large for being passed between jobs (the cache of
 #  GitHub Actions is limited to 10GB per repository) ; for the same reason, layers are not cached. The image is not
 #  published.
+#
+# No action is used (e.g. actions/checkout), as the organization only allows its own ones. The logs are in the output of
+#  the steps.
 
 name: build
 
@@ -32,11 +35,15 @@ env:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 350            # (the limit of GitHub is 6 hours ; this leaves time for uploading the logs)
+    timeout-minutes: 350            # (the limit of GitHub is 6 hours ; the longest runs are stopped before it)
     steps:
-    - uses: actions/checkout@v7
-      with:
-        persist-credentials: false
+    # (the repository is public, no token is needed ; for a pull request, this is its merge with the target branch)
+    - name: Get the repository
+      run: |
+        git init -q .
+        git fetch -q --depth 1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+        git checkout -q FETCH_HEAD
+        git log -1 --oneline
     # the image takes more than the 14GB guaranteed on the runner ; remove preinstalled software that is not used here
     - name: Free disk space
       run: |
@@ -108,10 +115,3 @@ jobs:
           echo "Failed: ${FAILED[*]}"
           exit 1
         fi
-    - name: Upload the logs
-      if: always()
-      uses: actions/upload-artifact@v7
-      with:
-        name: logs
-        path: logs
-        if-no-files-found: ignore
