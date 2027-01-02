@@ -321,11 +321,17 @@ def remove_flags(name, flags):
     return _remove_flags
 
 
-def set_checksum(value):
-    """ Set the checksum. """
+def set_checksum(value=None):
+    """ Set the checksum.
+    
+    :param value: checksum to be set ; if None, the right one is computed once the executable is built
+    """
     @supported_parsers("lief")
     def _set_checksum(parsed, logger):
-        parsed.optional_header.checksum = value
+        if value is None:
+            parsed._build_cfg['checksum'] = True
+        else:
+            parsed.optional_header.checksum = value
     return _set_checksum
 
 

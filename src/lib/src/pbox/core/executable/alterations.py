@@ -223,22 +223,14 @@ class Alterations(list, metaclass=MetaBase):
         render(Section(f"Counts"), Table([list(counts.values())], column_headers=formats))
 
 
-def grid(modifier, params_grid, **eval_data):
-    """ Run another modifier multiple times with different parameters.
+def grid(modifier, params_grid):
+    """ Run a modifier multiple times with different parameters.
     
-    :param modifier:    modifier function
-    :param params_grid: list of dictionnaries containing the parameter values
+    :param modifier:    modifier (see .modifiers), e.g. rename_section
+    :param params_grid: list of dictionaries containing the values of modifier's parameters
     """
-    def _wrapper(parser=None, executable=None, **kw):
-        d, e = {}, executable
-        d.update(Alterations.namespaces[e.format])
-        d.update(eval_data)
+    def _grid(parsed, logger):
         for params in params_grid:
-            parse_executable(parser, e, d)
-            d.update(params)
-            parser = modifier(d, parser=parser, executable=e, **kw)
-            for p in params.keys():
-                del d[p]
-        return parser
-    return _wrapper
+            modifier(**params)(parsed, logger)
+    return _grid
 

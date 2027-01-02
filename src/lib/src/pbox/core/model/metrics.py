@@ -168,15 +168,11 @@ def classification_metrics(X, y_pred, y_true=None, y_proba=None, labels=None, sa
     # get the true and predicted values without the not-labelled ones and as integers
     yt, yp, ypr, d = _map_values_to_integers(y_true, y_pred, y_proba, **kw)
     mcc = skm.matthews_corrcoef(yt, yp)
-    if mcc < 0 and set(x for x in yt if x != -1) == {0, 1}:
-        if y_true is not None:
-            y_true = y_true.__class__([1, 0][x] for x in y_true)
-        if y_proba is not None:
-            y_proba = y_proba.__class__(1 - x for x in y_proba)
-        yt, yp, ypr, d = _map_values_to_integers(y_true, y_pred, y_proba, **kw)
-        mcc = skm.matthews_corrcoef(yt, yp)
     if labels is None and d is not None:
         labels = [v for k, v in d.items() if k not in [NOT_LABELLED, NOT_PACKED]]
+    # with two classes already given as integers, precision, recall and F-measure are those of the positive one (packed)
+    if binary and not labels:
+        labels = [1]
     accuracy = skm.accuracy_score(yt, yp, sample_weight=sample_weight)
     precision, recall, fmeasure, _ = skm.precision_recall_fscore_support(yt, yp, labels=labels or None,
                                                                          average=["weighted", None][binary],

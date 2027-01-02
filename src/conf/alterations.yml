@@ -1,8 +1,3 @@
-abstract_rename_section:
-  comment: For use with 'grid' function
-  result:
-    PE: rename_section(old_name, new_name, error=False)
-
 add_5_common_api_imports:
   description: Add 5 randomly-chosen common API calls to the Import Address Table
   loop: 5
@@ -35,15 +30,15 @@ move_entrypoint_to_new_low_entropy_section:
   result:
     PE: move_entrypoint_to_new_section(name='aaa', post_data=b'\x00'*64)
 
-recompute_checksum:
-  description: Recompute the checksum
-  result:
-    PE: set_checksum(compute_checksum())
-
 rename_packer_sections_2:
   description: Rename sections with common packer section names to standard section names
   result:
-    PE: "grid(abstract_rename_section, [{'old_name': a, 'new_name': choice(STANDARD_SECTION_NAMES)} for a in COMMON_PACKER_SECTION_NAMES], section_name=section_name)"
+    PE: |
+      grid(rename_section, [{
+        'old_section': name,
+        'new_name': choice([n for n in STANDARD_SECTION_NAMES if n not in COMMON_PACKER_SECTION_NAMES]),
+        'error': False,
+      } for name in COMMON_PACKER_SECTION_NAMES])
 
 rename_random_section_to_random_bytes:
   description: Rename a random section with random bytes
@@ -55,3 +50,8 @@ rename_text_section_to_null_bytes:
   result:
     PE: rename_section(".text", "\0"*8)
 
+# NB: kept at the end as alterations with no order are applied in the order of this file (others change the checksum)
+recompute_checksum:
+  description: Recompute the checksum
+  result:
+    PE: set_checksum()

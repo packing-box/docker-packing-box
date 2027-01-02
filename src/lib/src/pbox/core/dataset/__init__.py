@@ -16,6 +16,13 @@ lazy_load_module("packer", "pbox.core.items", "item_packer")
 __all__ = ["Dataset", "FilelessDataset"]
 
 
+def _init_worker():
+    """ Initialize a worker process: restore the default behavior of the termination signal, changed by tinyscript.
+         With its handler, a signal received right before waiting for a task is only handled after, that is, never. """
+    from signal import signal, SIG_DFL, SIGTERM
+    signal(SIGTERM, SIG_DFL)
+
+
 def backup(f):
     """ Simple method decorator for making a backup of the dataset. """
     def _wrapper(s, *a, **kw):
@@ -183,7 +190,9 @@ class Dataset(Entity):
             results = []
             if not hasattr(self, "_features"):
                 self._features = {}
-            with Pool(processes=n_jobs or config['number_jobs']) as pool, progress_bar(target=self.basename) as p:
+            # no need for more workers than samples
+            n = max(1, min(n_jobs or config['number_jobs'], len(self)))
+            with Pool(processes=n, initializer=_init_worker) as pool, progress_bar(target=self.basename) as p:
                 task = p.add_task("", total=len(self))
                 for basename, features, exe_features in pool.imap_unordered(self._compute_features_worker,
                                                                             [e for e in self]):
@@ -194,6 +203,9 @@ class Dataset(Entity):
                     if exe_features:
                         self._features.update(exe_features)
                     p.update(task, advance=1.)
+                # let the workers finish by themselves ; otherwise, leaving the 'with' block terminates them
+                pool.close()
+                pool.join()
             # apply results only after the pool is fully drained: mutating self._data (which
             #  self._compute_features_worker needs to pickle for every outstanding task) concurrently with the pool's
             #  task-submission thread corrupts the DataFrame's internal BlockManager and causes multiprocessing to hang
@@ -726,8 +738,10 @@ class Dataset(Entity):
             l.info(f"Searching for subfolders with samples to be ingested in the new dataset '{dataset.basename}'...")
         else:
             l.info(f"Searching for subfolders with samples to be ingested as distinct datasets...")
-        for sp in p.walk(filter_func=lambda x: x.is_dir() and all(not y.startswith(".") for y in x.parts)):
-            if any(x in (exclude or []) for x in sp.parts):
+        # only consider the path under the target folder, as this folder may itself be in a hidden or excluded one
+        found, parts = False, lambda x: x.relative_to(p).parts
+        for sp in p.walk(filter_func=lambda x: x.is_dir() and all(not y.startswith(".") for y in parts(x))):
+            if any(x in (exclude or []) for x in parts(sp)):
                 l.debug(f"{sp.stem} was excluded by the user")
                 continue
             i, keep = 0, True
@@ -750,6 +764,7 @@ class Dataset(Entity):
                 l.debug(f"{sp.stem} has too much samples")
                 continue
             l.debug(f"found a subfolder called {sp.stem} that has {i} executable samples")
+            found = True
             if not merge:
                 name = prefix + rename_func(sp.stem)
                 dataset = Dataset(name, load=False)
@@ -758,6 +773,8 @@ class Dataset(Entity):
                     continue
             l.debug(f"ingesting subfolder '{sp.stem}' into {name}...")
             dataset.update(sp, do_not_backup=True, **kw)
+        if not found:
+            l.warning(f"No subfolder to be ingested in {p}")
     
     @backup
     def make(self, n=0, formats=["All"], balance=False, packer=None, pack_all=False, similarity_threshold=None, **kw):

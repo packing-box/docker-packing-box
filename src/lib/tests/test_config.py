@@ -84,7 +84,7 @@ def test_definitions_loaded():
     Alterations(), Features()
     for cls in (Algorithm, Detector, Packer, Scenario):
         assert len(cls.registry) > 0
-    assert len(Features.names) > 100 and "entropy" in Features.names and len(Alterations.names) > 10
+    assert len(Features.names) > 100 and "entropy" in Features.names and len(Alterations.names) >= 10
 
 
 def test_algorithms():

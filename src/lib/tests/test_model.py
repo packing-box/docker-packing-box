@@ -205,13 +205,22 @@ def test_classification_metrics():
     assert d['Accuracy'] == .75 and d['AUC'] == 1. and d['MCC'] == pytest.approx(.57735, abs=1e-4)
 
 
-@pytest.mark.xfail(reason="with two classes, they are computed for the class of not packed samples", strict=True)
 def test_metrics_of_packed_class():
+    """ With two classes, metrics are those of the packed samples, whether labels are integers or names. """
     import numpy as np
     from pbox import classification_metrics
-    values, headers = classification_metrics(None, np.array([0, 1, 1, 1]), y_true=np.array([0, 0, 1, 1]))
+    for yp, yt in (([0, 1, 1, 1], [0, 0, 1, 1]), (["-", "upx", "upx", "upx"], ["-", "-", "upx", "upx"])):
+        values, headers = classification_metrics(None, np.array(yp), y_true=np.array(yt))
+        d = dict(zip(headers, values))
+        assert d['Precision'] == pytest.approx(2 / 3) and d['Recall'] == 1. and d['F-Measure'] == pytest.approx(.8)
+
+
+def test_metrics_worse_than_chance():
+    import numpy as np
+    from pbox import classification_metrics
+    values, headers = classification_metrics(None, np.array([1, 1, 0, 0, 1]), y_true=np.array([0, 0, 1, 1, 1]))
     d = dict(zip(headers, values))
-    assert d['Precision'] == pytest.approx(2 / 3) and d['Recall'] == 1. and d['F-Measure'] == pytest.approx(.8)
+    assert d['Accuracy'] == .2 and d['Precision'] == d['Recall'] == pytest.approx(1 / 3) and d['MCC'] < 0
 
 
 def test_classification_metrics_without_prediction():
