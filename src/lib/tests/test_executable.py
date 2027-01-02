@@ -182,11 +182,51 @@ def test_unknown_alteration(exe):
     assert exe.read_bytes() == before
 
 
-@pytest.mark.xfail(reason="its definition relies on the 'grid' helper, that does not work anymore", strict=True)
+def _pe(path):
+    """ Parse an executable with pefile, that is, independently from the parser used for altering it. """
+    import pefile
+    return pefile.PE(str(path))
+
+
+def _resources(path):
+    def _walk(directory, parents=()):
+        for e in directory.entries:
+            p = parents + (str(e.name or e.id), )
+            if hasattr(e, "directory"):
+                yield from _walk(e.directory, p)
+            else:
+                yield p, pe.get_data(e.data.struct.OffsetToData, e.data.struct.Size)
+    pe = _pe(path)
+    return list(_walk(pe.DIRECTORY_ENTRY_RESOURCE))
+
+
+@pytest.mark.parametrize("name", ["calc.exe", "upx_calc.exe", "nspack_calc.exe", "pecompact_du.exe", "aspack_calc.exe"])
+def test_alteration_keeps_resources(sample, tmp_path, name):
+    """ Resources shall not be rebuilt, otherwise a second .rsrc section can be added and resources lost. """
+    path = shutil.copy(sample(name), tmp_path.joinpath("sample.exe"))
+    before = len(_pe(path).sections)
+    Alterations(Executable(str(path)), ["add_data_section"])
+    assert len(_pe(path).sections) == before + 1
+    assert _resources(path) == _resources(sample(name))
+
+
+@pytest.mark.parametrize("name", ["calc.exe", "upx_calc.exe", "pecompact_du.exe"])  # the last one has an overlay
+def test_recompute_checksum(sample, tmp_path, name):
+    path = shutil.copy(sample(name), tmp_path.joinpath("sample.exe"))
+    applied = Alterations(Executable(str(path)), ["recompute_checksum", "add_data_section"])
+    assert list(applied) == ["add_data_section", "recompute_checksum"]
+    pe = _pe(path)
+    assert pe.OPTIONAL_HEADER.CheckSum == pe.generate_checksum() != _pe(sample(name)).OPTIONAL_HEADER.CheckSum
+
+
 def test_rename_packer_sections(sample, tmp_path):
-    e = Executable(str(shutil.copy(sample("upx_calc.exe"), tmp_path.joinpath("upx.exe"))))
-    Alterations(e, ["rename_packer_sections_2"])
-    assert not {"UPX0", "UPX1"} & set(_sections(e))
+    from pbox import get_data
+    e = Executable(str(shutil.copy(sample("aspack_cmd.exe"), tmp_path.joinpath("aspack.exe"))))
+    data, before = get_data("PE32"), _sections(e)
+    assert list(Alterations(e, ["rename_packer_sections_2"])) == ["rename_packer_sections_2"]
+    after = _sections(e)
+    assert before[4:] == [".aspack", ".adata"] and len(after) == len(before) and after[:4] == before[:4]
+    assert all(s in data['STANDARD_SECTION_NAMES'] and s not in data['COMMON_PACKER_SECTION_NAMES'] for s in after[4:])
 
 
 # -------------------------------------------------- control flow graph ------------------------------------------------

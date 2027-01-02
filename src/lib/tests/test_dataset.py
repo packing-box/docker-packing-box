@@ -67,6 +67,16 @@ def test_ingest(workspace, tmp_path, labels):
     assert len(Dataset.load("in-upx")) == 3
 
 
+@pytest.mark.parametrize("parent", [".hidden", "excluded"])
+def test_ingest_from_hidden_folder(workspace, tmp_path, parent):
+    """ Only the subfolders of the target folder can be hidden or excluded, not its parents. """
+    target = tmp_path.joinpath(parent, "packed")
+    for source, name in (("UPX", "UPX"), ("ASPack", ".ASPack"), ("PECompact", "excluded")):
+        shutil.copytree(SAMPLES.joinpath("packed", source), target.joinpath(name))
+    Dataset("dummy", load=False).ingest(str(target), prefix="in-", exclude=["excluded"])
+    assert Dataset.names == ["in-upx"] and len(Dataset.load("in-upx")) == 3
+
+
 @pytest.mark.parametrize("packs", [True, False])
 def test_make(workspace, packs):
     """ A packer that works gives packed samples, one that fails gives no sample labelled as packed. """
@@ -145,7 +155,6 @@ def test_purge(dataset):
 
 
 def test_alter(dataset, sample):
-    del dataset[Executable(str(sample("aspack_calc.exe"))).hash]  # LIEF crashes when rebuilding this one
     hashes = set(dataset._data.hash)
     dataset.alter(percentage=1., alteration=["add_data_section"])
     assert set(dataset._alterations) == {"add_data_section"} and set(dataset._alterations['add_data_section']) <= hashes

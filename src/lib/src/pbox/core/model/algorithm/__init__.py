@@ -10,6 +10,30 @@ __cls = None
 __initialized = False
 
 
+class _Unavailable:
+    """ Placeholder for a class that could not be imported, e.g. because a package or one of its files is missing. """
+    def __init__(self, reason):
+        self.reason = reason
+
+
+def _get_loader():
+    """ Get a YAML loader that does not fail on a class that cannot be imported, for skipping its algorithm only. """
+    import yaml
+    
+    class Loader(yaml.Loader):
+        pass
+    
+    def _python_name(loader, suffix, node):
+        try:
+            return loader.construct_python_name(suffix, node)
+        # not only ImportError ; e.g. the package 'weka' raises AssertionError when its JAR files are missing
+        except Exception as e:
+            reason = getattr(e, "problem", None) or str(e)  # (YAML errors also tell the position in the file)
+            return _Unavailable(f"{suffix} cannot be imported ({reason or e.__class__.__name__})")
+    Loader.add_multi_constructor("tag:yaml.org,2002:python/name:", _python_name)
+    return Loader
+
+
 def __init_metaalgo():
     global Algorithm
     from ....helpers.items import MetaItem  # this imports the lazy object Proxy (with its specific id(...))
@@ -40,11 +64,11 @@ def __init_metaalgo():
             # remove the child classes of the former registry from the global scope
             for child in getattr(self, "registry", []):
                 glob.pop(child.cname, None)
-            cls.registry = []
+            cls.registry, cls._unavailable = [], {}
             # start parsing items of cls
             _labellings = {'supervised': "full", 'semi-supervised': "partial", 'unsupervised': "none", \
                            'heuristics': "full", 'llm': "none"}
-            algos = {k: v for k, v in load_yaml_config(p, ["base"])}
+            algos = {k: v for k, v in load_yaml_config(p, ["base"], loader=_get_loader())}
             # backward compatibility with former algorithms.yml format
             if all(k.lower() in _labellings for k in algos.keys()):
                 d = {}
@@ -59,6 +83,10 @@ def __init_metaalgo():
                         d[algo] = data
                 algos = d
             for algo, data in algos.items():
+                if isinstance(data.get('base'), _Unavailable):
+                    cls._unavailable[algo.lower()] = reason = data['base'].reason
+                    cls.logger.warning(f"algorithm '{algo}' skipped: {reason}")
+                    continue
                 if data.get('category') not in _labellings.keys():
                     raise ValueError(f"bad learning algorithm category ({data.get('category')})")
                 data['labelling'] = _labellings[data['category']]
@@ -89,6 +117,15 @@ def __init_metaalgo():
                     setattr(i, k, v)
                 glob['__all__'].append(algo)
                 cls.registry.append(i())
+        
+        def get(self, item, error=True):
+            """ Get an algorithm based on its name, telling why when it is defined but could not be loaded. """
+            algo = super(MetaAlgorithm, self).get(item, error=False)
+            if algo is None and error:
+                if (reason := self._unavailable.get(str(item).lower())) is not None:
+                    raise ValueError(f"'{item}' is not available: {reason}")
+                raise ValueError(f"'{item}' is not defined")
+            return algo
     return MetaAlgorithm
 lazy_load_object("MetaAlgorithm", __init_metaalgo)
 
@@ -110,8 +147,8 @@ def __init_algo():
         
         def is_weka(self):
             """ Simple method for checking if the algorithm is based on a Weka class. """
-            from .weka import WekaClassifier
-            return self.base.__base__ is WekaClassifier
+            # compare names, as importing .weka fails when Weka is not installed
+            return getattr(self.base.__base__, "__name__", None) == "WekaClassifier"
         
         @property
         def config(self):

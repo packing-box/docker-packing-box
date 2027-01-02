@@ -2,6 +2,7 @@
 import re
 
 from .__common__ import *
+from .....helpers.utils import np
 
 
 __all__ = ["PE"]
@@ -21,6 +22,14 @@ _FLAG_RENAME = {
     'MEM_READ':    "readable",
     'MEM_WRITE':   "writable",
 }
+
+
+def pe_checksum(content):
+    """ Compute the checksum of a PE file, given its content with the checksum field set to 0. """
+    value = int(np.frombuffer(bytes(content) + bytes(len(content) % 2), dtype="<u2").sum(dtype=np.uint64))
+    while value > 0xffff:  # one's complement sum of 16-bit words
+        value = (value & 0xffff) + (value >> 16)
+    return value + len(content)
 
 
 def __init_pe():
@@ -51,7 +60,8 @@ def __init_pe():
     )
     
     class PE(Binary):
-        _build_cfg = BuildConfig("dos_stub", "imports", "overlay", "relocations", "resources", "tls", "patch_imports")
+        _build_cfg = BuildConfig("checksum", "debug", "dos_stub", "imports", "overlay", "relocations", "resources",
+                                 "tls", "patch_imports")
         DATA = ".data"
         TEXT = ".text"
         
@@ -59,6 +69,9 @@ def __init_pe():
             # the overlay is not built (it fails when adding a section to the binary) but appended by Binary.build
             if hasattr(lief.PE.Builder, "config_t"):  # LIEF >= 0.17: the operations are set in a configuration
                 config = lief.PE.Builder.config_t()
+                # LIEF rebuilds these by default, even if unchanged ; this can add a second .rsrc section or lose
+                #  resources (e.g. with UPX or NSPack) and crash (debug information), hence only do it on demand
+                config.debug = config.resources = False
                 for instruction, flag in list(self._build_cfg.items()):
                     # NB: 'patch_imports' has no equivalent anymore ; LIEF keeps the original IAT slots in place, so
                     #      that the references of the code to them remain valid (see modifiers.pe.add_API_to_IAT)
@@ -73,6 +86,21 @@ def __init_pe():
                 del self._build_cfg[instruction]
             builder.build_overlay(False)
             return builder
+        
+        def build(self):
+            checksum = self._build_cfg.pop("checksum", False)  # not an operation of LIEF's builder
+            built = super().build()
+            if checksum:  # computed on the final file, including its overlay
+                with open(str(self.path), 'rb+') as f:
+                    content = bytearray(f.read())
+                    # e_lfanew + PE signature (4) + file header (20) + offset in the optional header (64)
+                    offset = int.from_bytes(content[0x3c:0x40], "little") + 88
+                    content[offset:offset+4] = bytes(4)
+                    value = pe_checksum(content).to_bytes(4, "little")
+                    f.seek(offset)
+                    f.write(value)
+                built[offset:offset+4] = list(value)
+            return built
         
         @property
         def checksum(self):
